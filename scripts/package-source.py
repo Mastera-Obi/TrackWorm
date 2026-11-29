@@ -48,7 +48,7 @@ def main():
             candidate.write_bytes(raw)
         extras[name] = candidate
     args.destination.mkdir(parents=True, exist_ok=True)
-    output = args.destination / f"TrackWorkbench-{VERSION}-Source.zip"
+    output = args.destination / f"TrackWorm-{VERSION}-Source.zip"
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED, compresslevel=7) as bundle:
         for path in sorted(files):
             bundle.write(path, path.relative_to(ROOT).as_posix())

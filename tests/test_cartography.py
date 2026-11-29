@@ -11,7 +11,7 @@ from zipfile import ZipFile
 from PIL import Image, ImageDraw
 import numpy as np
 
-from trackbench.cartography import Frame, _map_panel, render_maps
+from trackbench.cartography import Frame, SWAY, _map_panel, render_maps
 from trackbench.backend.geography import LocalFrame
 from trackbench.export import export_ac
 from trackbench.geometry import Mesh, TrackModel
@@ -48,6 +48,11 @@ class CartographyTests(unittest.TestCase):
         s,w = world.to_wgs84(-120,60).lat, world.to_wgs84(-120,60).lon
         n,e = world.to_wgs84(120,-60).lat, world.to_wgs84(120,-60).lon
         canvas = Image.new("RGB",(480,240),"white")
+        ink = ImageDraw.Draw(canvas)
+        # Sea, park, building and main-road fill from a colour basemap.
+        swatches = [(170,211,223),(182,213,156),(218,208,200),(243,194,136)]
+        for i,color in enumerate(swatches):
+            ink.rectangle((10+i*80,76,72+i*80,160),fill=color)
         # A street outside the eventual L-shaped selection, at X=52 and Z=-38.
         ImageDraw.Draw(canvas).line((344,17,344,70),fill="#272727",width=8)
         out = BytesIO()
@@ -60,6 +65,42 @@ class CartographyTests(unittest.TestCase):
         self.assertLess(image.getpixel((172,22))[0],160)
         self.assertGreater(image.getpixel((172,98))[0],235)
         self.assertGreater(image.getpixel((40,22))[0],235)
+        for i,color in enumerate(swatches):
+            self.assertEqual(image.getpixel((20+i*40,60)),color)
+
+    def test_cover_highlights_only_modelled_roads_on_the_colour_map(self):
+        world = LocalFrame(22.55,114.23)
+        area = {"mode":"area","origin_wgs84":{"lat":world.lat,"lon":world.lon}}
+        frame = Frame.fit((-3,0,63,120),(755,413),24)
+        nw = world.to_wgs84(-frame.dx,-frame.dz)
+        se = world.to_wgs84(frame.size[0]*frame.scale-frame.dx,frame.size[1]*frame.scale-frame.dz)
+        base = Image.new("RGB",frame.size,(169,211,223))
+        x,z = frame.points(np.array([[30.,60.]]))[0]
+        ImageDraw.Draw(base).line((x,0,x,412),fill=(243,193,133),width=8)
+        png = BytesIO()
+        base.save(png,"PNG")
+        snap = {"data":base64.b64encode(png.getvalue()).decode(),"bounds":[se.lat,nw.lon,nw.lat,se.lon],
+                "attribution":"© OpenStreetMap contributors","projection":"EPSG:4326"}
+        art = render_maps(model(),{"scene":area,"cartography":{"snapshot":snap}})
+        cover = Image.open(BytesIO(art["poster"]))
+        for east in (0.,60.):
+            u,v = frame.points(np.array([[east,60.]]))[0]
+            self.assertEqual(cover.getpixel((30+u,67+v)),SWAY)
+        self.assertEqual(cover.getpixel((30+x,67+z)),(243,193,133))
+        self.assertEqual(cover.getpixel((30+x+12,67+z)),(169,211,223))
+
+    def test_offline_context_distinguishes_main_streets_and_cycleways(self):
+        world = LocalFrame(22.55,114.23)
+        scene = {"origin_wgs84":{"lat":world.lat,"lon":world.lon}}
+        features = []
+        for x,kind in ((30,"primary"),(70,"cycleway")):
+            points = [world.to_wgs84(x,z) for z in (10,90)]
+            features.append({"geometry":{"type":"LineString","coordinates":[[p.lon,p.lat] for p in points]},
+                             "properties":{"highway":kind}})
+        base,_ = _map_panel(Frame(1,0,0,(100,100)),scene,{"context":{"features":features}},[],None)
+        self.assertEqual(base.getpixel((30,50)),(241,181,137))
+        self.assertEqual(base.getpixel((70,50)),(128,154,170))
+        self.assertEqual(base.getpixel((50,50)),(242,239,229))
 
     def test_areas_include_disconnected_streets_but_never_join_them(self):
         for mode in ("free_roam","area_with_route"):
@@ -71,9 +112,6 @@ class CartographyTests(unittest.TestCase):
                 self.assertEqual(poster.size,(1120,630))
                 pixels = np.asarray(poster.convert("RGB"),dtype=int)
                 self.assertGreater(np.all(pixels==[24,188,169],axis=2).sum(),200)
-                self.assertGreater((pixels.max(axis=2)-pixels.min(axis=2)<4).mean(),.80)
-                self.assertFalse(((pixels[:,:,1]-pixels[:,:,0]>15) &
-                                  (pixels[:,:,1]-pixels[:,:,2]>35)).any())
                 self.assertEqual(poster.getpixel((5,600)),(255,255,255))
         art = render_maps(model(),{"scene":{"mode":"route"}})
         sample = pixel_reader(art["map_ini"],art["minimap"])

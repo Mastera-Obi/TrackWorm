@@ -41,7 +41,6 @@ export function captureBasemap({map,bounds,tiles,relief,roads,source,sample,sour
     if(r.width===0||r.height===0||x+r.width<=0||y+r.height<=0||x>=right-left||y>=bottom-top)return false;
     ctx.drawImage(node,x*sx,y*sy,r.width*sx,r.height*sy);return true;
   }
-  ctx.filter='grayscale(1)';
   let tileCount=0;
   const reliefRect=reliefImage?.getBoundingClientRect();
   const reliefCovers=reliefImage?.complete&&reliefImage.naturalWidth>0&&reliefRect.left<=viewport.left+left+.5&&reliefRect.right>=viewport.left+right-.5&&reliefRect.top<=viewport.top+top+.5&&reliefRect.bottom>=viewport.top+bottom-.5;
@@ -60,7 +59,7 @@ export function captureBasemap({map,bounds,tiles,relief,roads,source,sample,sour
     if(missing>Math.max(width,height)*2)return null;
   }else{
     if(!source.contains(area))return null;
-    ctx.fillStyle='#f4f4f4';ctx.fillRect(0,0,width,height);
+    ctx.fillStyle='#f1eee5';ctx.fillRect(0,0,width,height);
   }
   if(roadCanvas)draw(roadCanvas);
   // Relief-only imagery would lack any OSM context. Check that a rendered road

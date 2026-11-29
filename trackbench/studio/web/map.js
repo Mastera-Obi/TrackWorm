@@ -12,13 +12,13 @@ const demCredit = 'DEM <a href="https://registry.opendata.aws/terrain-tiles/" ta
 
 function roadStyle(feature) {
   const kind = feature.properties?.highway;
-  if(document.documentElement.dataset.theme==='dark'){
-    if(pathTypes.has(kind))return {color:'#888',weight:1.6,dashArray:'3 4',opacity:.9};
-    return {color:majorTypes.has(kind)?'#c0c0c0':'#a7a7a7',weight:majorTypes.has(kind)?4.5:3.3,opacity:1};
+  if (kind==='cycleway') return {color:'#567fa7',weight:1.7,dashArray:'3 4',opacity:.95};
+  if (pathTypes.has(kind)) return {color:'#a36951',weight:1.7,dashArray:'3 4',opacity:.9};
+  if (majorTypes.has(kind)) {
+    const color = kind==='tertiary'?'#fff0bb':kind==='secondary'?'#f8db93':'#efa37e';
+    return {color,weight:kind==='tertiary'?4.2:5,opacity:1};
   }
-  if (pathTypes.has(kind)) return {color:'#7c7c7c',weight:1.6,dashArray:'3 4',opacity:.85};
-  if (majorTypes.has(kind)) return {color:'#aeaeae',weight:4.5,opacity:1};
-  return {color:'#f9f9f9',weight:3.3,opacity:1};
+  return {color:'#fffdf8',weight:3.3,opacity:1};
 }
 function labelList(data) {
   const result = [], names = new Set();
@@ -65,7 +65,7 @@ export function createMap(config, events) {
   let areaRing=[],areaHoles=[],areaOpen=false,areaLayer=null,guideLine=null;
   const guideMarkers=[];
   const points = {a:null,b:null}, handles = [];
-  const selectedStyle = {renderer:selectionRenderer,className:'drawn-area',color:'#282828',weight:2.2,fillColor:'#a8a8a8',fillOpacity:.18,dashArray:'7 4',interactive:false};
+  const selectedStyle = {renderer:selectionRenderer,className:'drawn-area',color:'#167d82',weight:2.2,fillColor:'#18bca9',fillOpacity:.09,dashArray:'7 4',interactive:false};
   map.attributionControl.addAttribution(osmCredit);
   function backdrop() {
     events.mapChanged();
@@ -107,13 +107,11 @@ export function createMap(config, events) {
     overlayFeatures=data.features;events.mapChanged();
     roads.clearLayers();
     const options = {renderer:roadRenderer,interactive:false,smoothFactor:1.1};
-    const casing = L.geoJSON(data,{...options,filter:f=>!pathTypes.has(f.properties?.highway),style:f=>({color:document.documentElement.dataset.theme==='dark'?'#333':majorTypes.has(f.properties?.highway)?'#8d8d8d':'#939393',weight:roadStyle(f).weight+1.7,opacity:.9})});
+    const casing = L.geoJSON(data,{...options,filter:f=>!pathTypes.has(f.properties?.highway),style:f=>({color:majorTypes.has(f.properties?.highway)?'#b28d62':'#9b978a',weight:roadStyle(f).weight+1.7,opacity:.9})});
     const surfaces = L.geoJSON(data,{...options,style:roadStyle});
     roads.addLayer(casing);roads.addLayer(surfaces);
     labels.clearLayers();labelMarkers.clear();labelCandidates = labelList(data);refreshLabels();
   }
-  const themeObserver=new MutationObserver(()=>{roads.eachLayer(layer=>layer.resetStyle?.());events.mapChanged();});
-  themeObserver.observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
   tiles?.on('load',()=>events.mapChanged());relief.on('load',()=>events.mapChanged());
   function collectBasemap(){
     if(!el('map').clientWidth||!el('map').clientHeight)return null;
@@ -168,7 +166,7 @@ export function createMap(config, events) {
   function manual(points,selected=-1) {
     guideLine?.remove();guideLine=null;
     while(guideMarkers.length)guideMarkers.pop().remove();
-    if(points.length>1)guideLine=L.polyline(points,{renderer:selectionRenderer,interactive:false,className:'manual-guide',color:'#6b6b6b',weight:2.6,dashArray:'5 7'}).addTo(map);
+    if(points.length>1)guideLine=L.polyline(points,{renderer:selectionRenderer,interactive:false,className:'manual-guide',color:'#5a719f',weight:2.6,dashArray:'5 7'}).addTo(map);
     points.forEach((point,i)=>{
       const label=i===0?'A':i===points.length-1?'B':String(i);
       const marker=L.marker(point,{draggable:true,title:'走线点 '+label,autoPan:true,zIndexOffset:selected===i?551:550,
@@ -189,7 +187,7 @@ export function createMap(config, events) {
     corridor?.remove();corridor=null;
     if(!data)return;
     corridorRadius=radius;
-    corridor=L.geoJSON(data,{renderer:selectionRenderer,interactive:false,className:'route-corridor',style:{color:'#969696',opacity:.26,lineCap:'round',lineJoin:'round'}}).addTo(map);
+    corridor=L.geoJSON(data,{renderer:selectionRenderer,interactive:false,className:'route-corridor',style:{color:'#18bca9',opacity:.17,lineCap:'round',lineJoin:'round'}}).addTo(map);
     corridorWidth();corridor.bringToBack();
   }
   function route(data) {
@@ -197,7 +195,7 @@ export function createMap(config, events) {
     if(guideLine)guideLine.setStyle({opacity:data?.features?.length?0:.9});
     if (!data) return;
     routeLine = L.geoJSON(data,{renderer:selectionRenderer,interactive:false,
-      className:'resolved-route',style:f=>f.properties?.direction==='return'?{className:'resolved-route return-route',color:'#707070',weight:3,dashArray:'7 7'}:{className:'resolved-route',color:'#191919',weight:5,opacity:.98}}).addTo(map);
+      className:'resolved-route',style:f=>f.properties?.direction==='return'?{className:'resolved-route return-route',color:'#a95c3d',weight:3,dashArray:'7 7'}:{className:'resolved-route',color:'#18bca9',weight:5,opacity:1}}).addTo(map);
   }
   function configure(nextMode,nextTool) {
     mode=nextMode;tool=nextTool;
@@ -223,15 +221,22 @@ export function createMap(config, events) {
     return nearby[0]?.name || (sample.contains(selectedBounds)?'梧桐山':middle.lat.toFixed(3)+'°, '+middle.lng.toFixed(3)+'°');
   }
   function fit(animate=true) {
+    function room(padding) {
+      if (!window.matchMedia('(max-width: 700px)').matches) return {padding:[padding,padding]};
+      const height=map.getSize().y, frame=map.getContainer().getBoundingClientRect();
+      const tools=document.querySelector('.map-toolbar')?.getBoundingClientRect();
+      const top=Math.min(height*.35,Math.max(85,(tools?.bottom || frame.top)-frame.top+30));
+      return {paddingTopLeft:[27,top],paddingBottomRight:[27,Math.min(height*.20,65)]};
+    }
     const areaView=areaOpen&&areaRing.length?L.latLngBounds(areaRing):selectedBounds;
-    if (mode !== 'route' && areaView) {map.fitBounds(areaView,{padding:[56,56],maxZoom:18,animate:animate!==false});return;}
+    if (mode !== 'route' && areaView) {map.fitBounds(areaView,{...room(56),maxZoom:18,animate:animate!==false});return;}
     const p = [...Object.values(points),...guideMarkers].filter(Boolean).map(v=>v.getLatLng());
     if (mode==='route' && p.length) {
       const b=L.latLngBounds(p);
       if (routeLine) b.extend(routeLine.getBounds());
-      map.fitBounds(b,{padding:[60,60],maxZoom:17,animate:animate!==false});return;
+      map.fitBounds(b,{...room(60),maxZoom:17,animate:animate!==false});return;
     }
-    map.fitBounds(source,{padding:[24,24],maxZoom:17,animate:animate!==false});
+    map.fitBounds(source,{...room(24),maxZoom:17,animate:animate!==false});
   }
   function focus(point,zoom) {map.setView(point, Math.max(map.getZoom(),zoom || 16));}
   function found(point) {

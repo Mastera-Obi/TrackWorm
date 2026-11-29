@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from trackbench.geometry import Mesh, TrackModel
-from trackbench.studio.preview import BATCH, HEADER, MAGIC, PALETTE, write_preview
+from trackbench.studio.preview import BATCH, HEADER, UV_HEADER, PALETTE, write_preview
 
 
 def mesh(name, material, height=0.0):
@@ -27,13 +27,13 @@ class PreviewBinaryTests(unittest.TestCase):
         self.assertEqual(result["triangles"], 3)
         self.assertEqual(result["draw_calls"], 2)
         header = HEADER.unpack_from(raw)
-        self.assertEqual(header, (MAGIC, 9, 9, 2, 0, 0, 0, 4, 4, 2, 2))
+        self.assertEqual(header, (UV_HEADER, 9, 9, 2, 0, 0, 0, 4, 4, 2, 2))
         self.assertEqual(BATCH.unpack_from(raw, HEADER.size), (0, 3, *PALETTE["terrain"], 0))
         self.assertEqual(BATCH.unpack_from(raw, HEADER.size + BATCH.size), (3, 6, *PALETTE["road"], 1))
         vertices_at = HEADER.size + 2 * BATCH.size
         self.assertEqual(struct.unpack_from("<6f", raw, vertices_at), (0, 0, 0, 0, 1, 0))
-        self.assertEqual(struct.unpack_from("<6f", raw, vertices_at + 3 * 24), (0, 2, 0, 0, 1, 0))
-        self.assertEqual(struct.unpack_from("<9H", raw, vertices_at + 9 * 24), tuple(range(9)))
+        self.assertEqual(struct.unpack_from("<8f", raw, vertices_at + 3 * 32), (0, 2, 0, 0, 1, 0, 0, 0))
+        self.assertEqual(struct.unpack_from("<9H", raw, vertices_at + 9 * 32), tuple(range(9)))
 
     def test_large_scene_uses_32bit_indices(self):
         ground = mesh("ground", "terrain")

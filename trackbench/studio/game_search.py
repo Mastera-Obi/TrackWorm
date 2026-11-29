@@ -39,7 +39,7 @@ class GameSearch:
                 "message": "正在检查 Steam 游戏库与本机磁盘。",
             }
             Thread(
-                target=self._walk, args=(self.stop,), name="TrackWorkbench AC search", daemon=True
+                target=self._walk, args=(self.stop,), name="TrackWorm AC search", daemon=True
             ).start()
             return self._snapshot()
 

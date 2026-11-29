@@ -211,7 +211,7 @@ class OsmBackendTest(unittest.TestCase):
             query = parse_qs(request.data.decode("ascii"))["data"][0]
             self.assertIn("(-0.0010000,-0.0020000,0.0020000,0.0030000)", query)
             self.assertIn("out body geom", query)
-            self.assertIn("TrackWorkbench/", request.get_header("User-agent"))
+            self.assertIn("TrackWorm/", request.get_header("User-agent"))
             with self.assertRaisesRegex(ValueError, "小范围"):
                 fetch_network((0, 0, 1, 1), self.cache)
             fetch.assert_called_once()

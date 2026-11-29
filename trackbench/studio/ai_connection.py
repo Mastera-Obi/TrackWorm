@@ -234,7 +234,7 @@ class Connection:
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json",
-            "User-Agent": "TrackWorkbench",
+            "User-Agent": "TrackWorm",
         }
         if secret:
             headers["Authorization"] = "Bearer " + secret

@@ -98,7 +98,7 @@ class SelectionModes(TestCase):
             saved,metadata = load_project(report["outputs"]["project"]["path"])
             roads = metadata["road_network"]["features"]
             self.assertEqual({f["properties"]["name"] for f in roads},{"across","bend","side"})
-            self.assertTrue(all(f["properties"]["width_m"]==6 for f in roads if f["properties"]["name"]=="across"))
+            self.assertTrue(all(f["properties"]["width_m"]==2.7 for f in roads if f["properties"]["name"]=="across"))
             self.assertEqual(saved.centerline,model.centerline)
             self.assertEqual(metadata["scene"]["drive_mode"],label)
             self.assertEqual(metadata["scene"]["polygon"],U)

@@ -82,6 +82,12 @@ def read(handler, path, query):
     library = studio.jobs.library
     if path == "/api/ac":
         handler._json(200, studio.ac.status())
+    elif path == "/api/ac/asset-tracks":
+        root = studio.ac.root()
+        tracks = root / "content/tracks" if root else None
+        names = sorted((p.name for p in tracks.iterdir() if p.is_dir() and p.resolve().parent == tracks.resolve()
+                        and not p.name.startswith("tw_") and any(p.glob("*.kn5"))), key=str.casefold) if tracks else []
+        handler._json(200, {"tracks":names})
     elif (discovery := _DISCOVER.fullmatch(path)) and discovery[2] is None:
         handler._json(200, studio.ac.search.get(discovery[1]))
     elif path == "/api/projects":

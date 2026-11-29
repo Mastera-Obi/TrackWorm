@@ -16,7 +16,7 @@ from pathlib import Path
 from .backend.progress import checkpoint, section, update
 from .cartography import drive_mode, render_maps
 from .kn5 import surface_png, write_kn5
-from .materials import MATERIALS, PHYSICS, is_road, shader_settings
+from .materials import MATERIALS, PHYSICS, has_surface_normal, is_road, shader_settings
 
 
 def _track_id(name, explicit):
@@ -117,7 +117,7 @@ def _ui_information(track, metadata, artwork):
                    "area_with_route":"从 A 点沿选定路线前往 B 点，沿途可进入支路。",
                    "manual":"按指定途经点生成的 A/B 路线。"}.get(mode,"A/B 赛道练习。")
     metres = scene.get("network_length_m", track.length) if mode == "free_roam" else track.length
-    ui = {"name": name, "description": description, "author": "Track Workbench",
+    ui = {"name": name, "description": description, "author": "TrackWorm",
           "tags": ["freeroam" if area else "circuit" if track.closed else "point-to-point", "practice"],
           "length": str(round(metres)), "width": f"{track.width:g}", "pitboxes": "1"}
     if not track.closed and mode != "free_roam":
@@ -199,7 +199,10 @@ def export_ac(track, destination, track_id=None, *, layouts=None, progress=None,
 def export_obj(track, destination, *, progress=None, material_library=None):
     """Write diffuse, relief and editable normals; keep RGB in standalone geometry."""
     destination = Path(destination)
-    materials = list(dict.fromkeys(m.material for m in track.meshes if m.triangles))
+    from .ac_forest import render_meshes
+    from .local_materials import alpha_for, normal_for, overrides, shader_for, texture_png
+    meshes=render_meshes(track,progress)
+    materials = list(dict.fromkeys(m.material for m in meshes if len(m.triangles)))
     if material_library is None:
         material_library = any(is_road(key) or key.startswith("ground_") for key in materials)
     library = destination.with_suffix(".mtl")
@@ -208,18 +211,18 @@ def export_obj(track, destination, *, progress=None, material_library=None):
     offset, triangles = 1, 0
     with _staged_path(destination, ".obj") as stage:
         with stage.open("w", encoding="utf-8", newline="\n") as f:
-            f.write("# Track Workbench | metres | X east, Y up, Z south\n")
+            f.write("# TrackWorm | metres | X east, Y up, Z south\n")
             if material_library:
                 f.write(f"mtllib {library.name}\n")
-            for i, mesh in enumerate(track.meshes):
-                update(progress, 100 * i / len(track.meshes), f"正在写出 OBJ 网格 {i + 1}/{len(track.meshes)}")
+            for i, mesh in enumerate(meshes):
+                update(progress, 100 * i / len(meshes), f"正在写出 OBJ 网格 {i + 1}/{len(meshes)}")
                 if not len(mesh.triangles):
                     continue
                 name = re.sub(r"[^a-zA-Z0-9_-]", "_", mesh.name) or "mesh"
                 f.write(f"o {i:03}_{name}\n")
                 if material_library:
                     f.write(f"usemtl {mesh.material}\n")
-                colors = " ".join(f"{byte/255:.4f}" for byte in MATERIALS[mesh.material][1])
+                colors = "1 1 1" if material_library and mesh.material in overrides(track) else " ".join(f"{byte/255:.4f}" for byte in MATERIALS[mesh.material][1])
                 for row, (x, y, z) in enumerate(mesh.positions):
                     if row % 2048 == 0:
                         checkpoint(progress)
@@ -242,21 +245,31 @@ def export_obj(track, destination, *, progress=None, material_library=None):
             checkpoint(progress)
         blocks = []
         for key, target in textures.items():
-            _, lighting = shader_settings(key)
+            _, lighting = shader_for(track,key)
             spec = lighting["ksSpecular"]
             block = (f"newmtl {key}\nKd 1 1 1\nKs {spec:.4f} {spec:.4f} {spec:.4f}\n"
                      f"Ns {lighting['ksSpecularEXP']:.1f}\nillum 2\nmap_Kd {target.name}\n")
             with _staged_path(target, ".png") as texture:
-                texture.write_bytes(surface_png(key))
+                texture.write_bytes(texture_png(track,key))
             companions.append(target.name)
-            if is_road(key):
+            if alpha_for(track,key):
+                opacity = destination.with_suffix(f".{key}_opacity.png")
+                with _staged_path(opacity, ".png") as staged_texture:
+                    staged_texture.write_bytes(texture_png(track,key, "opacity"))
+                companions.append(opacity.name)
+                block += f"map_d {opacity.name}\n"
+            if normal_for(track,key):
                 normal = destination.with_suffix(f".{key}_nm.png")
+                with _staged_path(normal,".png") as staged_texture:
+                    staged_texture.write_bytes(texture_png(track,key,"normal_gl"))
+                companions.append(normal.name)
+                block += f"norm {normal.name}\n"
+            if is_road(key):
                 relief = destination.with_suffix(f".{key}_bump.png")
-                for path, channel in ((normal,"normal_gl"), (relief,"height")):
-                    with _staged_path(path, ".png") as staged_texture:
-                        staged_texture.write_bytes(surface_png(key,channel))
-                    companions.append(path.name)
-                block += f"norm {normal.name}\nmap_Bump -bm 0.004 {relief.name}\n"
+                with _staged_path(relief, ".png") as staged_texture:
+                    staged_texture.write_bytes(texture_png(track,key,"height"))
+                companions.append(relief.name)
+                block += f"map_Bump -bm 0.004 {relief.name}\n"
             blocks.append(block)
         if material_library:
             with _staged_path(library, ".mtl") as staged_library:

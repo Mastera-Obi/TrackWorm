@@ -1,14 +1,27 @@
 """Repeatable surface maps shared by KN5, editable exports and studio swatches."""
 
 from functools import lru_cache
+from io import BytesIO
 import math
+from pathlib import Path
 import random
 import struct
 import zlib
 
 import numpy as np
+from PIL import Image
 
-from .materials import GROUND_MATERIALS, MATERIALS, ROAD_MATERIALS, is_road, shader_settings
+from .materials import GROUND_MATERIALS, MATERIALS, ROAD_MATERIALS, has_surface_normal, is_road, shader_settings
+
+
+_PHOTOS=Path(__file__).resolve().parent/"studio"/"web"/"surfaces"
+_PHOTO_MAPS={"leaf_cards":"foliage","terrain":"grass","road":"asphalt","road_coarse":"asphalt-coarse","bark":"bark"}
+
+
+@lru_cache(maxsize=8)
+def _photo(name, mode):
+    with Image.open(_PHOTOS / (name+".webp")) as image:
+        return np.asarray(image.convert(mode))
 
 
 _SIZE = 512
@@ -137,6 +150,23 @@ def _other_map(key):
 
 
 def _rgb_map(key, channel):
+    if key in _PHOTO_MAPS:
+        name = _PHOTO_MAPS[key]
+        if channel == "diffuse":
+            return _photo(name, "RGBA" if key=="leaf_cards" else "RGB")
+        if key=="leaf_cards" and channel in ("opacity","transparency"):
+            alpha=_photo(name,"RGBA")[:,:,3]
+            return np.repeat((alpha if channel=="opacity" else 255-alpha)[:,:,None],3,axis=2)
+        if key in ("terrain","road","road_coarse") and channel in ("normal","normal_gl"):
+            normal = _photo(name+"-normal","RGB")
+            if channel=="normal_gl":
+                return normal
+            normal=normal.copy()
+            normal[:,:,1]=255-normal[:,:,1]
+            return normal
+        if key=="road" and channel=="height":
+            gray=np.asarray(Image.fromarray(_photo(name,"RGB")).convert("L"))
+            return np.repeat(gray[:,:,None],3,axis=2)
     if channel == "diffuse":
         return _road_maps(key)[0] if is_road(key) else _other_map(key)
     if is_road(key):
@@ -154,8 +184,8 @@ def _rgb_map(key, channel):
 
 def _bgra(rgb):
     pixels = np.empty((*rgb.shape[:2],4),dtype=np.uint8)
-    pixels[:,:,:3] = rgb[:,:,::-1]
-    pixels[:,:,3] = 255
+    pixels[:,:,:3] = rgb[:,:,:3][:,:,::-1]
+    pixels[:,:,3] = rgb[:,:,3] if rgb.shape[2]==4 else 255
     return pixels.tobytes()
 
 
@@ -165,6 +195,10 @@ def surface_pixels(material, channel="diffuse"):
 
 
 def _png(rgb):
+    if rgb.shape[2]==4:
+        output=BytesIO()
+        Image.fromarray(rgb).save(output,format="PNG",compress_level=5)
+        return output.getvalue()
     height,width = rgb.shape[:2]
     rows = np.zeros((height,1+width*3),dtype=np.uint8)
     # Sub filtering compresses gently varying neutral stone and normal maps well.
@@ -189,12 +223,36 @@ def surface_dds(material, channel="diffuse"):
     header = [124,0x2100F,side,side,side*4,0,side.bit_length(),*([0]*11),
               32,0x41,0,32,0xFF0000,0xFF00,0xFF,0xFF000000,0x401008,0,0,0,0]
     chunks = [b"DDS "+struct.pack("<31I",*header)]
+    coverage = float(np.mean(rgb[:,:,3] >= 110)) if rgb.shape[2]==4 else None
     while True:
-        chunks.append(_bgra(rgb))
+        if coverage is not None:
+            encoded=BytesIO()
+            Image.fromarray(rgb).save(encoded,format="DDS",pixel_format="DXT5")
+            payload=encoded.getvalue()
+            if len(chunks)==1:
+                compressed=list(struct.unpack("<31I",payload[4:128]))
+                compressed[1]|=0x20000
+                compressed[6]=side.bit_length()
+                compressed[26]|=0x400008
+                chunks[0]=b"DDS "+struct.pack("<31I",*compressed)
+            chunks.append(payload[128:])
+        else:
+            chunks.append(_bgra(rgb))
         if rgb.shape[0] == 1:
             break
         half = rgb.shape[0]//2
-        avg = rgb.reshape(half,2,half,2,3).mean(axis=(1,3),dtype=np.float32)
+        group=rgb.reshape(half,2,half,2,rgb.shape[2])
+        avg = group.mean(axis=(1,3),dtype=np.float32)
+        if coverage is not None:
+            # Keep colour in partially covered texels and retain alpha-test coverage into the distance.
+            a=group[:,:,:,:,3:4].astype(np.float32)/255.
+            weight=a.sum(axis=(1,3))
+            avg[:,:,:3]=np.where(weight>0,(group[:,:,:,:,:3]*a).sum(axis=(1,3))/np.maximum(weight,1.e-6),avg[:,:,:3])
+            if half>=4:
+                alpha=avg[:,:,3].copy()
+                cutoff=float(np.quantile(alpha,1-coverage))
+                if cutoff>1:
+                    avg[:,:,3]=np.clip(alpha*min(1.8,max(.75,110/cutoff)),0,255)
         if channel == "normal":
             direction = avg - 127.5
             avg = 127.5 + 127.5*direction / np.maximum(1.e-8,np.linalg.norm(direction,axis=-1,keepdims=True))
@@ -226,7 +284,7 @@ def material_preview(preset_id):
     albedo = sample(diffuse)/255.
     norm = np.zeros_like(albedo)
     norm[:,:,2] = 1.
-    if is_road(key):
+    if has_surface_normal(key):
         norm = sample(_rgb_map(key,"normal"))/127.5-1.
         norm /= np.linalg.norm(norm,axis=2,keepdims=True)
     light = np.array([-.64,-.39,.66])

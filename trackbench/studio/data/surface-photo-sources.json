@@ -1,0 +1,66 @@
+[
+  {
+    "asset": "grass_ground",
+    "page": "https://polyhaven.com/a/grass_ground",
+    "licence": "https://polyhaven.com/license",
+    "authors": {
+      "Charlotte Baglioni": "All"
+    },
+    "dimensions": [
+      2509.999990463257,
+      2509.999990463257
+    ],
+    "maps": {
+      "Diffuse": {
+        "file": "grass_ground-Diffuse.jpg",
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/grass_ground/grass_ground_diff_1k.jpg",
+        "sha256": "a79cc5ed65af0f80261b39a383b64a8c5272c5144d724deb43dbc29f0e4cd19b",
+        "bytes": 876584
+      },
+      "nor_gl": {
+        "file": "grass_ground-nor_gl.jpg",
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/grass_ground/grass_ground_nor_gl_1k.jpg",
+        "sha256": "7000e2ccd479bb7b66dcdf4faef7b47554324566886314ca620cbf03e274e826",
+        "bytes": 1310516
+      },
+      "nor_dx": {
+        "file": "grass_ground-nor_dx.jpg",
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/grass_ground/grass_ground_nor_dx_1k.jpg",
+        "sha256": "70dccebfcaf144b08a92d352cf4367a68a4c23cdb13c9d59aa4cc8d201227f28",
+        "bytes": 1310166
+      }
+    }
+  },
+  {
+    "asset": "asphalt_02",
+    "page": "https://polyhaven.com/a/asphalt_02",
+    "licence": "https://polyhaven.com/license",
+    "authors": {
+      "Rob Tuytel": "All"
+    },
+    "dimensions": [
+      3000.000238418579,
+      3000
+    ],
+    "maps": {
+      "Diffuse": {
+        "file": "asphalt_02-Diffuse.jpg",
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/asphalt_02/asphalt_02_diff_1k.jpg",
+        "sha256": "1aa5ce99f58a625c71d48cfc3e68b65ca85ccb00f39e045c0a928608a0ea25ed",
+        "bytes": 731707
+      },
+      "nor_gl": {
+        "file": "asphalt_02-nor_gl.jpg",
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/asphalt_02/asphalt_02_nor_gl_1k.jpg",
+        "sha256": "42a1c381b53204e83a982db2864479a30bc127bbdeebb1006f8ee51bff099df3",
+        "bytes": 1240122
+      },
+      "nor_dx": {
+        "file": "asphalt_02-nor_dx.jpg",
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/asphalt_02/asphalt_02_nor_dx_1k.jpg",
+        "sha256": "789ceaee56f6e85b7e5837e8b0fd472ff3637ec7c72b1002b7b56eaf667d9b8c",
+        "bytes": 1259681
+      }
+    }
+  }
+]

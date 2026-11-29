@@ -17,7 +17,7 @@ from .scene import SceneSettings
 
 
 def parser():
-    root = argparse.ArgumentParser(description="赛道工作台地图后端")
+    root = argparse.ArgumentParser(description="TrackWorm 地图后端")
     root.add_argument("--version", action="version", version=VERSION)
     sub = root.add_subparsers(dest="command", required=True)
 
@@ -27,6 +27,7 @@ def parser():
         command.add_argument("--geocoder", help="可选 Nominatim 兼容搜索端点")
         command.add_argument("--cache", type=Path, default=default_cache(), help="地图与高程缓存目录")
         if elevation:
+            command.add_argument("--ac-root", type=Path, help="本机 Assetto Corsa 安装目录，用于读取已有赛道素材")
             command.add_argument("--dem", type=Path, action="append", default=[], help="本地 HGT，可重复")
             command.add_argument("--terrain-endpoint", help="可选 Terrarium 地址模板")
             command.add_argument("--dem-tiles", type=int, default=24, help="一次读取的瓦片预算")
@@ -40,6 +41,8 @@ def parser():
             command.add_argument("--name", default="OSM Road Scene")
 
     def scene_options(command, roads=True):
+        command.add_argument("--scenery-assets", choices=("auto", "bundled"), default="auto", help="素材来源")
+        command.add_argument("--asset-track", default="", help="指定已安装的素材赛道目录名，留空自动挑选")
         command.add_argument("--terrain-step", type=float, default=24, help="地形目标采样间距（米）")
         command.add_argument("--vegetation", action="store_true", help="按地形与道路净空布置树木")
         command.add_argument("--vegetation-density", type=int, default=65, help="植被密度（0–100）")
@@ -53,7 +56,11 @@ def parser():
             command.add_argument("--roads-only", action="store_true", help="输出道路，省略地形网格")
             command.add_argument("--road-step", type=float, default=3, help="道路目标采样间距（米）")
             command.add_argument("--road-width", type=float, help="统一道路宽度（米）")
-            command.add_argument("--drive-width-min", type=float, default=6., help="区域车行路最小可玩宽度（米），0 保留地图原始估计")
+            command.add_argument("--road-environment", choices=("auto","urban","rural","mountain"), default="auto",
+                                 help="选择估算路宽的道路预设")
+            command.add_argument("--width-compensation", type=float, help="估算路宽的倍率，1–1.6，留空按路型")
+            command.add_argument("--road-markings", choices=("auto","off"), default="auto", help="自动生成练习标线或关闭")
+            command.add_argument("--drive-width-min", type=float, help="机动车道最小通行宽度（米）。留空自动保留地图标宽，0 关闭下限")
             command.add_argument("--terrain-coverage", choices=("auto","full","corridor"), default="auto")
             command.add_argument("--corridor-threshold-km", type=float, default=10.)
             command.add_argument("--corridor-radius-m", type=float, default=150., help="长路线每侧地形覆盖距离（100–200 米）")
@@ -109,7 +116,7 @@ def parser():
     sources(terrain, elevation=True)
 
     conversion = sub.add_parser("convert", help="从已有 .twproj 或编辑后的 FBX 离线导出")
-    conversion.add_argument("project_file", type=Path, help=".twproj 或赛道工作台导出的 .fbx")
+    conversion.add_argument("project_file", type=Path, help=".twproj 或TrackWorm 导出的 .fbx")
     conversion.add_argument("--template", type=Path, help="FBX 对应的原 .twproj 工程")
     conversion.add_argument("--blender", type=Path, help="本机 Blender 可执行文件，FBX 导入时使用")
     export_options(conversion, has_name=False)
@@ -132,7 +139,7 @@ def parser():
 def backend(args):
     return MapBackend(args.cache, osm_path=args.osm, local_dem=tuple(getattr(args, "dem", ())),
                       overpass=args.overpass, geocoder=args.geocoder,
-                      terrain_endpoint=getattr(args, "terrain_endpoint", None),
+                      terrain_endpoint=getattr(args, "terrain_endpoint", None), ac_root=getattr(args, "ac_root", None),
                       dem_tiles=getattr(args, "dem_tiles", 24), dem_zoom=getattr(args, "dem_zoom", 15))
 
 
@@ -176,8 +183,9 @@ def run(args):
         terrain_step=args.terrain_step,
         vegetation=args.vegetation, guardrails=getattr(args, "guardrails", False),
         **{key: getattr(args, key) for key in ("road_step", "road_width", "max_grade", "smoothing", "side_blend",
-                                               "road_profile", "road_material","ground_material",
-                                               "vegetation_density","vegetation_distribution","drive_width_min",
+                                               "road_profile", "road_material","ground_material","road_environment",
+                                               "width_compensation","road_markings",
+                                               "vegetation_density","vegetation_distribution","drive_width_min","scenery_assets","asset_track",
                                                "terrain_coverage","corridor_threshold_km","corridor_radius_m")
            if hasattr(args, key)},
     )

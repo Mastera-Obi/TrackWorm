@@ -1,4 +1,4 @@
-"""Re-import edited Track Workbench meshes with an installed Blender."""
+"""Re-import edited TrackWorm meshes with an installed Blender."""
 
 from __future__ import annotations
 
@@ -188,7 +188,7 @@ def import_fbx_scene(fbx: Path, template: Path, blender: Path) -> tuple[TrackMod
 
 def convert_fbx(fbx: Path, template: Path, blender: Path, output_dir: Path, *, track_id=None,
                 formats=FORMATS) -> dict:
-    """Package an edited FBX against its original Track Workbench project."""
+    """Package an edited FBX against its original TrackWorm project."""
     model, metadata = import_fbx_scene(fbx, template, blender)
     formats = (formats,) if isinstance(formats, str) else tuple(formats)
     content_id = _track_id(model.name, track_id)

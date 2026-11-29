@@ -115,7 +115,7 @@ class Jobs:
         self._queue = deque()
         self._running = False
         self._closed = False
-        self._worker = Thread(target=self._work, name="TrackWorkbench studio builder", daemon=True)
+        self._worker = Thread(target=self._work, name="TrackWorm studio builder", daemon=True)
         self._worker.start()
 
     def submit(self, name, runner, *, request=None, cleanup=None, target=None, expected=None):

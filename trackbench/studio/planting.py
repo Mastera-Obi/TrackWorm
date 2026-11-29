@@ -10,22 +10,31 @@ from shapely.strtree import STRtree
 from ..backend.products import load_project
 from ..backend.selection import metric_coverage
 from ..backend.scenery import (
-    AUTO_MESHES, MAX_FOREST_TREES, SCATTER_ID_BASE, SPECIES, ForestLayout, ForestSite,
+    AUTO_MESHES, LEAF_FAMILIES, MAX_FOREST_TREES, PHOTO_CROWN_BLOCK, SCATTER_ID_BASE, SPECIES, ForestLayout, ForestSite,
     GroundTriangles, Parts, add_tree, at_density, forest_capacity, forest_meshes, road_footprint,
     scatter_address, validate_scatter,
 )
 from ..geometry import Mesh
-from ..materials import is_ground, is_road
+from ..ac_forest import specimen_template
+from ..materials import MATERIALS, is_ground, is_road
 
 
 _MANUAL = ("TW_PLANT_CROWNS", "TW_PLANT_STEMS")
+_PHOTO_MANUAL = ("TW_PLANT_PHOTO_CROWNS", "TW_PLANT_PHOTO_STEMS")
 
 
-def _palette():
-    return [
-        dict(id=s, name=data[0], color=data[1], height=data[2], radius=data[3], profile=data[4])
+def _palette(model=None):
+    entries=[
+        dict(id=s, name=data[0], color=data[1], height=data[2], radius=data[3], profile=data[4], atlas_cell=LEAF_FAMILIES[s])
         for s, data in SPECIES.items()
     ]
+    forest=getattr(model,"local_assets",{}).get("forest",{})
+    if forest:
+        for entry in entries:
+            tree=specimen_template(entry["id"],forest["templates"])
+            entry.update(preview=tree.get("thumbnail"),source=forest["track"],model_name=tree["name"],
+                         name=f'{entry["name"]} · {tree["name"]}')
+    return entries
 
 
 def _blocks(mesh, vertices, faces):
@@ -119,25 +128,26 @@ class PlantScene:
             for i in range(width)
         ]
         self.groups = {}
-        self.original = {AUTO_MESHES: [], _MANUAL: []}
+        self.original = {AUTO_MESHES: [], _MANUAL: [], _PHOTO_MANUAL: []}
         self.ids = set()
         self.unknown_auto = False
         spec = scene.get("plant_instances", [])
         by_name = {m.name: m for m in model.meshes}
-        for names in (AUTO_MESHES, _MANUAL):
+        for names in self.original:
             canopy, stem = (by_name.get(name) for name in names)
+            block = PHOTO_CROWN_BLOCK if canopy and canopy.material == "leaf_cards" else (22,40)
             if not canopy and not stem:
                 continue
             if not (
                 canopy
                 and stem
-                and canopy.material == "vegetation"
+                and canopy.material in ("vegetation","leaf_cards")
                 and stem.material == "bark"
-                and _blocks(canopy, 22, 40)
+                and _blocks(canopy, *block)
                 and _blocks(stem, 8, 8)
-                and len(canopy.positions) // 22 == len(stem.positions) // 8
+                and len(canopy.positions) // block[0] == len(stem.positions) // 8
             ):
-                if names == _MANUAL:
+                if names != AUTO_MESHES:
                     raise ValueError("工程的手动植被网格格式无效。")
                 self.unknown_auto = True
                 continue
@@ -174,13 +184,15 @@ class PlantScene:
             legacy_density = max(1, min(100, legacy_density))
         self.scatter = {"density": scene.get("vegetation_density", legacy_density),
                         "distribution": scene.get("vegetation_distribution", "balanced")}
-        self.plants = _plants(self.original[AUTO_MESHES], self.original[_MANUAL], ())
+        self.manual = self.original[_MANUAL] + self.original[_PHOTO_MANUAL]
+        self.plants = _plants(self.original[AUTO_MESHES], self.manual, ())
         self.view = {
             "bounds": bounds,
-            "terrain": {"width": width, "height": height, "samples": samples},
+            "terrain": {"width": width, "height": height, "samples": samples,
+                        "color": MATERIALS[max(ground, key=lambda m: len(m.triangles)).material][1] if ground else None},
             "roads": _outline(self.road),
             "plants": self.plants,
-            "palette": _palette(),
+            "palette": _palette(model),
             "can_plant": bool(self.ground),
             "scatter": self.scatter,
         }
@@ -232,7 +244,7 @@ class PlantScene:
                 raise ValueError("待删除的植被编号无效。")
         removed = set(removes)
         auto = [p for p in candidates if p.id not in removed]
-        manual = [p for p in self.original[_MANUAL] if p.id not in removed]
+        manual = [p for p in self.manual if p.id not in removed]
         drafts = []
         for i, p in enumerate(adds):
             if (
@@ -274,15 +286,16 @@ class PlantScene:
         for names, (canopy, stem) in self.groups.items():
             if names == AUTO_MESHES and controls:
                 continue
-            keep_ids = {p.id for p in (manual if names == _MANUAL else auto)}
+            keep_ids = {p.id for p in (auto if names == AUTO_MESHES else manual)}
             kept = [i for i, p in enumerate(self.original[names]) if p.id in keep_ids]
-            replacements[names[0]] = _keep(canopy, kept, 22, 40)
+            block = PHOTO_CROWN_BLOCK if canopy.material == "leaf_cards" else (22,40)
+            replacements[names[0]] = _keep(canopy, kept, *block)
             replacements[names[1]] = _keep(stem, kept, 8, 8)
         if controls:
             replacements.update(dict.fromkeys(AUTO_MESHES))
             replacements.update((m.name, m) for m in forest_meshes(auto))
         if drafts:
-            crowns, stems = Parts(_MANUAL[0], "vegetation"), Parts(_MANUAL[1], "bark")
+            crowns, stems = Parts(_PHOTO_MANUAL[0], "leaf_cards"), Parts(_PHOTO_MANUAL[1], "bark")
             for p in drafts:
                 add_tree(crowns, stems, p.x, p.y, p.z, p.species, p.scale)
             for part in (crowns, stems):
@@ -291,6 +304,9 @@ class PlantScene:
         meshes.extend(replacements.values())
         model = replace(self.model, meshes=tuple(m for m in meshes if m is not None))
         instances = [p.instance() for group in (auto, manual, drafts) for p in group]
+        if "forest" in model.local_assets:
+            forest={**model.local_assets["forest"],"species":[p["species"] for p in instances]}
+            model=replace(model,local_assets={**model.local_assets,"forest":forest})
         scene = {
             **self.metadata.get("scene", {}),
             "vegetation_count": len(instances),

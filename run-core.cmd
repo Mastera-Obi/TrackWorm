@@ -31,7 +31,7 @@ exit /b %CORE_EXIT%
 
 :setup_failed
 echo.
-echo Track Workbench setup failed. Install Python 3.12 or newer and run again.
+echo TrackWorm setup failed. Install Python 3.12 or newer and run again.
 if "%~1"=="" pause
 popd
 exit /b 1

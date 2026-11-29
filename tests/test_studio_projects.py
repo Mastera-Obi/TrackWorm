@@ -127,7 +127,7 @@ class ProjectsAndPlants(unittest.TestCase):
                 self.assertTrue(again("GET", f"/api/projects/{new}/preview").startswith(MAGIC))
                 self.assertFalse(again("POST", api + "/archive", {"archived": False})["archived"])
             # A fresh index adopts actual old output folders while ignoring an empty failed build.
-            (root / "output" / ".trackworkbench-projects.sqlite3").unlink()
+            ProjectLibrary(root / "output").db.unlink()
             (root / "output" / uuid4().hex).mkdir()
             (root / "output" / ident / "model.twview").unlink()
             legacy = ProjectLibrary(root / "output")
@@ -165,6 +165,9 @@ class ProjectsAndPlants(unittest.TestCase):
                 receipt = link.install(ident, package)
                 folder = Path(receipt["path"])
                 self.assertNotEqual(folder.name, source)
+                marker = folder / ".trackworm-install.json"
+                self.assertTrue(marker.is_file())
+                marker.rename(folder / ".trackworkbench-install.json")
                 self.assertEqual(link.install(ident, package)["status"], "current")
                 link.install(ident, package, open_only=True)
                 uri = shell.call_args.args[0]
@@ -175,6 +178,12 @@ class ProjectsAndPlants(unittest.TestCase):
                 )
                 with self.assertRaises(ValueError):
                     link.install(ident, package, open_only=True, layout="missing")
+                with zipfile.ZipFile(package, "a") as archive:
+                    archive.writestr(prefix + "ui/outline.png", b"new map")
+                self.assertEqual(link.installed(ident, package)["state"], "update")
+                self.assertEqual(Path(link.install(ident, package)["path"]), folder)
+                self.assertTrue(marker.is_file())
+                self.assertFalse((folder / ".trackworkbench-install.json").exists())
                 (folder / "model.kn5").write_bytes(b"local edits")
                 with self.assertRaises(ValueError):
                     link.install(ident, package)

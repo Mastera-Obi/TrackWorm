@@ -20,13 +20,14 @@ from .geography import Bounds
 from .osm import MOTOR_CLASSES, ROAD_CLASSES
 from .progress import checkpoint, section as progress_section, update
 from .road_corridor import cross_sections, ground_cells, layered_footprints, rounded_alignments
+from .road_design import ENVIRONMENTS, RoadWidth, resolve_width, urban_ways
+from .width_neighbors import NeighborWidths
+from .road_markings import MarkingPlan
 from .road_profile import BaseProfile, LayerProfile, SHOULDER, ease
 from .scenery import GroundTriangles, build_guardrails, plant_trees, road_footprint, validate_scatter
 from .selection import SelectionArea
 
 
-SINGLE_LANE = {"service", "living_street", "track"}
-WIDE = {"motorway", "trunk", "primary", "secondary"}
 LAYER_HEIGHT = 4.5
 MAX_CELLS = 36000
 
@@ -46,23 +47,39 @@ class SceneSettings:
     ground_material: str = "grass"
     vegetation_density: int = 65
     vegetation_distribution: str = "balanced"
-    drive_width_min: float = 6.0
+    drive_width_min: float | None = None
     terrain_coverage: str = "auto"
     corridor_threshold_km: float = 10.
     corridor_radius_m: float = 150.
+    road_environment: str = "auto"
+    width_compensation: float | None = None
+    road_markings: str = "auto"
+    scenery_assets: str = "auto"
+    asset_track: str = ""
 
     def __post_init__(self):
         if type(self.vegetation) is not bool or type(self.guardrails) is not bool:
             raise ValueError("植被和护栏选项须为布尔值。")
         if self.road_profile not in ("flat", "smooth", "legacy"):
             raise ValueError("道路形态须为 flat、smooth 或 legacy。")
+        if self.road_environment not in ENVIRONMENTS or self.road_markings not in ("auto", "off"):
+            raise ValueError("请选择支持的道路预设和标线模式。")
+        if self.scenery_assets not in ("auto", "bundled"):
+            raise ValueError("请选择本机 AC 赛道素材或内置素材。")
+        if (not isinstance(self.asset_track, str) or len(self.asset_track) > 128
+                or self.asset_track in (".", "..") or re.search(r'[\\/:*?"<>|\x00-\x1f]', self.asset_track)):
+            raise ValueError("请选择本机 AC 赛道目录名。")
+        if self.width_compensation is not None and (type(self.width_compensation) not in (int, float)
+                                                    or not 1 <= self.width_compensation <= 1.6):
+            raise ValueError("估算路宽补偿系数须为 1.00–1.60。")
         if not isinstance(self.road_material, str) or self.road_material not in ROAD_MATERIALS:
             raise ValueError("路面材质请选择 " + "、".join(ROAD_MATERIALS) + "。")
         if not isinstance(self.ground_material, str) or self.ground_material not in GROUND_MATERIALS:
             raise ValueError("地表材质须为 grass、earth 或 rock。")
         validate_scatter(self.vegetation_density, self.vegetation_distribution)
-        if type(self.drive_width_min) not in (int, float) or not 0 <= self.drive_width_min <= 60:
-            raise ValueError("区域车行道最小宽度须为 0–60 米。")
+        if self.drive_width_min is not None and (type(self.drive_width_min) not in (int, float)
+                                                 or not 0 <= self.drive_width_min <= 60):
+            raise ValueError("机动车道最小通行宽度须为 0–60 米。")
         if self.terrain_coverage not in ("auto", "full", "corridor"):
             raise ValueError("地形覆盖须为 auto、full 或 corridor。")
         if type(self.corridor_threshold_km) not in (int,float) or not isfinite(self.corridor_threshold_km) or self.corridor_threshold_km <= 0:
@@ -86,25 +103,7 @@ class RoadSection:
     width: float
     layer: int
     motor: bool = True
-
-
-def width_of(tags, override=None, minimum=0.):
-    motor = tags.get("highway") in MOTOR_CLASSES
-    if not motor:
-        minimum = 0.
-        override = None
-    if override is not None:
-        return override
-    match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*(?:m)?\s*", tags.get("width", ""))
-    if match and 1.4 <= float(match.group(1)) <= 60:
-        return max(minimum, float(match.group(1)))
-    lanes = tags.get("lanes", "").partition(";")[0]
-    if lanes.isdecimal() and 1 <= int(lanes) <= 14:
-        return max(minimum, 3, int(lanes) * 3.25)
-    kind = tags.get("highway")
-    if kind in ROAD_CLASSES - MOTOR_CLASSES:
-        return 2.5 if kind in {"cycleway", "pedestrian", "busway"} else 1.5
-    return max(minimum, 3.8 if kind in SINGLE_LANE else (8.5 if kind in WIDE else 6.2))
+    width_decision: RoadWidth | None = None
 
 
 def layer_of(tags):
@@ -140,8 +139,10 @@ def as_line(coords):
     return LineString(coords) if len(coords) >= 2 else LineString()
 
 
-def network_sections(network, frame, extent, options, road_scope, progress=None):
+def network_sections(network, frame, extent, options, road_scope, progress=None, *, urban=None, nearby=None):
     classes = ROAD_CLASSES if road_scope == "all" else MOTOR_CLASSES
+    if urban is None:
+        urban = urban_ways(network, frame, progress) if options.road_environment == "auto" else set()
     for index, way in enumerate(network.ways):
         if progress is not None and index % 64 == 0:
             update(progress, index / len(network.ways) * 100, f"正在裁剪道路 {index:,}/{len(network.ways):,}")
@@ -162,13 +163,14 @@ def network_sections(network, frame, extent, options, road_scope, progress=None)
                 run.append(frame.to_xz(point))
         if len(run) >= 2:
             groups.append(run)
+        width = resolve_width(way.tags, options, options.drive_width_min, near_houses=way.id in urban)
         for group in groups:
             for line in lines(as_line(group).intersection(extent)):
-                yield RoadSection(way.id, line, width_of(way.tags, options.road_width, options.drive_width_min),
-                                  layer_of(way.tags), kind in MOTOR_CLASSES)
+                section=RoadSection(way.id, line, width.metres, layer_of(way.tags), kind in MOTOR_CLASSES, width)
+                yield from nearby.sections(section,options.drive_width_min) if nearby else (section,)
 
 
-def route_sections(network, routes, frame, extent, options, progress=None, *, minimum=0.):
+def route_sections(network, routes, frame, extent, options, progress=None, *, minimum=None, urban=(), nearby=None):
     way_tags = {way.id: way.tags for way in network.ways}
     for route in routes:
         checkpoint(progress)
@@ -184,10 +186,12 @@ def route_sections(network, routes, frame, extent, options, progress=None, *, mi
             if end < len(route.way_ids) and route.way_ids[end] == current:
                 continue
             tags = way_tags.get(current, {})
+            width = resolve_width(tags, options, minimum, near_houses=current in urban)
             original = as_line(points[start:end+1])
             clip = original if extent.buffer(1e-7).covers(original) else original.intersection(extent)
             for line in lines(clip):
-                sections.append(RoadSection(current, line, width_of(tags, options.road_width, minimum), layer_of(tags)))
+                section=RoadSection(current, line, width.metres, layer_of(tags), width_decision=width)
+                sections.extend(nearby.sections(section,minimum) if nearby else (section,))
             start = end
         yield sections
 
@@ -515,7 +519,7 @@ def terrain_cells(grid, hole, progress=None):
 
 def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="area",
                 roads=True, terrain=True, road_scope="motor", settings=None, name="OSM Road Scene", progress=None,
-                extent=None, coverage=None):
+                extent=None, coverage=None, width_network=None):
     if mode not in ("route", "roundtrip", "area", "terrain"):
         raise ValueError("未知建模模式。")
     if roads and network is None:
@@ -545,10 +549,13 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
     fitted = {}
     if roads:
         update(progress, 0, "正在整理道路与高程剖面")
+        context = width_network or network
+        urban = urban_ways(context, frame, progress) if settings.road_environment == "auto" else set()
+        nearby = NeighborWidths(context,frame,settings,progress) if settings.road_width is None else None
         paths = tuple(route_sections(network, routes, frame, extent, settings, progress,
-                                     minimum=settings.drive_width_min if mode == "area" else 0.))
+                                     minimum=settings.drive_width_min, urban=urban, nearby=nearby))
         if mode == "area":
-            sections = network_sections(network, frame, extent, settings, road_scope, progress_section(progress, 0, 16))
+            sections = network_sections(network, frame, extent, settings, road_scope, progress_section(progress, 0, 16), urban=urban, nearby=nearby)
         else:
             sections = (section for path in paths for section in path)
         if settings.road_profile in ("flat", "smooth"):
@@ -583,6 +590,10 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
     road_key, ground_key = ROAD_MATERIALS[settings.road_material], GROUND_MATERIALS[settings.ground_material]
     road_prefix, ground_prefix = MATERIALS[road_key][0], MATERIALS[ground_key][0]
     grid = SceneGrid(extent, settings.terrain_step)
+    markings = MarkingPlan(settings.road_markings)
+    draw_paint = roads and settings.road_markings == "auto" and road_key != "road_gravel"
+    if draw_paint:
+        markings.read_network(network, all_roads, frame, layer_of, progress)
     road_end = 59 if terrain else 84
     for i, (layer, sections) in enumerate(sorted(layers.items())):
         start, end = (16 + n / len(layers) * (road_end - 16) for n in (i, i + 1))
@@ -612,6 +623,9 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
         mesh = material_mesh(shapes, curves.height, f"{road_prefix}_L{layer}", road_key, step)
         if mesh is not None:
             meshes.append(mesh)
+            if draw_paint:
+                update(step, 100, "正在绘制道路标线")
+                meshes.extend(markings.for_layer(sections, mesh, mask, layer, step))
 
     ground = None
     blend = settings.side_blend
@@ -764,7 +778,7 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
         "mode": mode, "bounds": list(bounds.as_tuple()),
         "origin_wgs84": {"lat": frame.lat, "lon": frame.lon}, "elevation_datum_m": datum,
         "road_sections": sum(len(group) for group in layers.values()),
-        "drive_width_min_m": settings.drive_width_min if mode == "area" and roads else None,
+        "drive_width_min_m": settings.drive_width_min if roads else None,
         "driving_width_range_m": [min(s.width for s in driving),max(s.width for s in driving)] if driving else None,
         "road_scope": road_scope if roads else None,
         "osm_ways": len({section.way_id for group in layers.values() for section in group}),
@@ -777,6 +791,7 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
         "vegetation_density": settings.vegetation_density if settings.vegetation else 0,
         "vegetation_distribution": settings.vegetation_distribution, "plant_instances": tree_instances,
         "road_profile": settings.road_profile if roads else None,
+        "road_markings": markings.stats,
         "bend_rounding": "lane-constrained-circular-fillet" if engineered else None,
         "road_level_m": base_profile.level if engineered and base_profile.flat else None,
         "shoulder_width_m": SHOULDER if engineered and terrain else None,
@@ -798,6 +813,9 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
     features = []
     seen = set()
     measured_roads = defaultdict(list)
+    width_sources = defaultdict(int)
+    compensated = floored = 0
+    width_factors = set()
     for road in all_roads:
         if not road.motor:
             continue
@@ -806,14 +824,31 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
             continue
         seen.add(key)
         tags = names.get(road.way_id, {})
+        decision = road.width_decision
+        evidence = {}
+        if decision is not None:
+            evidence = {"width_source": decision.source, "base_width_m": decision.base,
+                        "width_factor": decision.factor, "minimum_applied": decision.minimum_applied,
+                        "design_lanes": decision.lanes, "width_environment": decision.environment}
+            if decision.anchors:
+                evidence["width_anchor_osm_way_ids"]=list(decision.anchors)
+            width_sources[decision.source] += 1
+            if decision.factor > 1:
+                compensated += 1
+                width_factors.add(decision.factor)
+            floored += int(decision.minimum_applied)
         points = [[frame.lon+x/east_scale, frame.lat-z/north_scale] for x,z in road.line.coords]
         features.append({"type": "Feature",
                          "geometry": {"type": "LineString", "coordinates": points},
                          "properties": {"osm_way_id": road.way_id, "name": tags.get("name",""),
                                         "highway": tags.get("highway","road"), "width_m": road.width,
-                                        "layer": road.layer, "length_m": round(road.line.length,2)}})
+                                        "layer": road.layer, "length_m": round(road.line.length,2), **evidence}})
         measured_roads[road.layer].append(road.line)
     details["network_length_m"] = round(sum(unary_union(axes).length for axes in measured_roads.values()),2)
+    if features:
+        details["road_widths"] = {"sources": dict(width_sources), "compensated_sections": compensated,
+                                  "factors": sorted(width_factors), "minimum_applied_sections": floored,
+                                  "environment": settings.road_environment}
     details["road_network"] = {"type":"FeatureCollection", "features":features}
     update(progress, 100, "场景建模完成")
     return model, details

@@ -16,7 +16,7 @@ import zipfile
 
 from ..export import _staged_path, _track_id, export_ac, export_obj
 from ..geometry import Mesh, TrackModel
-from ..materials import MATERIALS, is_road
+from ..materials import MATERIALS, PHOTO_CREDITS, is_road
 from .fbx import export_fbx
 from .progress import checkpoint, section, update
 
@@ -169,6 +169,8 @@ def _read_route(record):
 
 
 def _read_model(record, progress=None):
+    if isinstance(record,dict) and "local_assets" not in record:
+        record={**record,"local_assets":{}}
     model = _record(record, (field.name for field in fields(TrackModel)))
     name = _text(model["name"], "Project name")
     # A source label may be empty for a mesh built from a user's own data.
@@ -188,7 +190,9 @@ def _read_model(record, progress=None):
         meshes.append(_read_mesh(mesh, progress))
     if not any(mesh.triangles for mesh in meshes):
         raise ValueError("A project requires at least one triangular mesh")
-    return TrackModel(name, source, closed, width, centerline, distances, tuple(meshes), elevation_source)
+    from ..local_materials import validate_local_assets
+    assets=validate_local_assets(model["local_assets"])
+    return TrackModel(name, source, closed, width, centerline, distances, tuple(meshes), elevation_source, assets)
 
 
 def _drive_layouts(model, metadata):
@@ -331,6 +335,13 @@ def _attribution(model, metadata):
     lines = [model.name]
     lines.extend(label for label in (model.source, model.elevation_source) if label)
     lines.extend(_provider_credits(metadata))
+    assets=getattr(model,"local_assets",{})
+    overrides=assets.get("materials",{})
+    for material in dict.fromkeys(mesh.material for mesh in model.meshes):
+        if assets.get("forest") and material in ("leaf_cards","vegetation","bark"):continue
+        if material not in overrides:
+            lines.extend(PHOTO_CREDITS.get(material, ()))
+    lines.extend(rec["source"] for rec in overrides.values() if rec.get("source"))
     return "\n".join(dict.fromkeys(lines)) + "\n\nSee DATA_SOURCES.json or the .sources.json sidecar.\n"
 
 

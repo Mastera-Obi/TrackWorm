@@ -70,7 +70,7 @@ def network_wait(operation, progress):
 
     try:
         progress.check()
-        Thread(target=fetch, name="TrackWorkbench network", daemon=True).start()
+        Thread(target=fetch, name="TrackWorm network", daemon=True).start()
     except BaseException:
         _NETWORK_SLOTS.release()
         raise

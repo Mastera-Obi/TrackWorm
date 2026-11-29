@@ -10,6 +10,7 @@ from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 from .. import VERSION
+from ..paths import projects_directory, studio_data
 from .server import make_studio
 
 
@@ -47,19 +48,18 @@ def _desktop_window(url, data_dir):
                             return
         import ctypes
         ctypes.windll.user32.MessageBoxW(None, "请安装 Microsoft Edge WebView2、Edge 或 Chrome 后重试。",
-                                        "赛道工作台", 0x10)
+                                        "TrackWorm", 0x10)
         raise RuntimeError("未找到可用的桌面网页运行时。")
     import webbrowser
     webbrowser.open(url)
-    print("地图工作台 " + url + "  ·  Ctrl+C 关闭", flush=True)
+    print("TrackWorm " + url + "  ·  Ctrl+C 关闭", flush=True)
     from threading import Event
     Event().wait()
 
 
 def run(route_path=None, serve_only=False):
-    base = Path(os.environ.get("LOCALAPPDATA", str(Path.home() / ".local/share"))) / "TrackWorkbench"
-    data_dir = Path(os.environ.get("TRACKWORKBENCH_STUDIO_DATA", base))
-    outputs = Path(os.environ.get("TRACKWORKBENCH_OUTPUT", _documents() / "TrackWorkbench" / "Projects"))
+    data_dir = studio_data()
+    outputs = projects_directory(_documents())
     data_dir.mkdir(parents=True, exist_ok=True)
     with make_studio(data_dir / "cache", outputs) as server:
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": .1}, daemon=True)

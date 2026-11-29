@@ -38,7 +38,7 @@ def main():
     compiler = Path(os.environ["WINDIR"], "Microsoft.NET/Framework64/v4.0.30319/csc.exe")
     subprocess.run([str(compiler), "/nologo", "/target:winexe", "/platform:x64", "/codepage:65001",
                     "/optimize+", "/out:" + str(dest / "StudioHost.exe"),
-                    "/win32icon:" + str(ROOT / "windows/TrackWorkbench.ico"),
+                    "/win32icon:" + str(ROOT / "windows/TrackWorm.ico"),
                     "/reference:System.Windows.Forms.dll", "/reference:System.Drawing.dll",
                     "/reference:" + str(dest / "Microsoft.Web.WebView2.Core.dll"),
                     "/reference:" + str(dest / "Microsoft.Web.WebView2.WinForms.dll"),

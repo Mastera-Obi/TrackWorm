@@ -9,7 +9,7 @@ from shapely.ops import unary_union
 
 from trackbench.backend.products import load_project, write_project
 from trackbench.backend.scenery import (
-    AUTO_MESHES, MAX_FOREST_TREES, SPECIES, ForestLayout, Parts, add_tree, at_density, forest_meshes,
+    AUTO_MESHES, MAX_FOREST_TREES, PHOTO_CROWN_BLOCK, SPECIES, ForestLayout, Parts, add_tree, at_density, forest_meshes,
 )
 from trackbench.backend.geography import Bounds
 from trackbench.backend.scene import SceneSettings, build_scene
@@ -169,8 +169,9 @@ class ForestTests(unittest.TestCase):
                       for face in rail.triangles]
         guardrail = unary_union(rail_faces)
         canopy = next(m for m in model.meshes if m.name == AUTO_MESHES[0])
-        for i in range(0, len(canopy.positions), 22):
-            crown = MultiPoint([(x, z) for x, _, z in canopy.positions[i:i+22]]).convex_hull
+        vertices = PHOTO_CROWN_BLOCK[0]
+        for i in range(0, len(canopy.positions), vertices):
+            crown = MultiPoint([(x, z) for x, _, z in canopy.positions[i:i+vertices]]).convex_hull
             self.assertGreater(crown.distance(source.road), 1.2)
             self.assertGreater(crown.distance(guardrail), .2)
 

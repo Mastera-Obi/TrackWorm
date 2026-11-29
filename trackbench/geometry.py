@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 from statistics import median
 from typing import Iterable
@@ -46,6 +46,7 @@ class TrackModel:
     distances: tuple[float, ...]
     meshes: tuple[Mesh, ...]
     elevation_source: str
+    local_assets: dict = field(default_factory=dict, repr=False)
 
     @property
     def length(self) -> float:

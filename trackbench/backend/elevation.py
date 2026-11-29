@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 import zlib
 
+from .. import VERSION
 from ..route import load_height_tiles
 from .progress import checkpoint, network_wait, update
 
@@ -287,7 +288,7 @@ def _load_cached_tile(cache_dir: Path, endpoint: str, key: TileKey, progress=Non
     try:
         request = Request(
             endpoint.format(z=zoom, x=x, y=y),
-            headers={"User-Agent": "TrackWorkbench/0.1 (Terrarium DEM)", "Accept": "image/png"},
+            headers={"User-Agent": f"TrackWorm/{VERSION} (Terrarium DEM)", "Accept": "image/png"},
         )
 
         def download():

@@ -24,8 +24,9 @@ def _bend(a, b, c, width, extent):
     if abs(angle) < radians(3) or abs(angle) > radians(176):
         return (b,)
     half = abs(angle)/2
-    trim = min(.44*first, .44*second, 24., max(5., 1.8*width)*tan(half),
-               max(.8, .44*width)/tan(half/2))
+    # Inferred boulevard widths must not pull the chosen route several lanes away from its OSM axis.
+    lateral_limit = min(3.1, max(.8, .44*width))
+    trim = min(.44*first, .44*second, 24., max(5., 1.8*width)*tan(half), lateral_limit/tan(half/2))
     # An even number lets two neighbouring OSM ways share the exact middle station.
     steps = 2*max(1, ceil(abs(angle)/radians(12)))
     sign = copysign(1, angle)

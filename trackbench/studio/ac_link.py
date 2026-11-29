@@ -12,13 +12,15 @@ from threading import Lock
 from urllib.parse import quote, urlencode
 import zipfile
 
+from ..paths import configured
 from .jobs import RequestError
 from .game_search import GameSearch
 
 
 _ID = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_-]{0,95}")
 _ALLOWED = {".kn5", ".ini", ".json", ".png", ".jpg", ".dds", ".txt", ".ai"}
-_MARKER = ".trackworkbench-install.json"
+_MARKER = ".trackworm-install.json"
+_LEGACY_MARKER = ".trackworkbench-install.json"
 
 
 def _digest(path):
@@ -136,9 +138,10 @@ def _members(package):
         if item.is_dir():
             continue
         sub = PurePosixPath(*parts[3:])
-        if sub.suffix.lower() not in _ALLOWED or str(sub).casefold() in seen:
+        key = str(sub).casefold()
+        if sub.suffix.lower() not in _ALLOWED or key in seen or key in (_MARKER, _LEGACY_MARKER):
             raise ValueError("安装包存在不支持或重复的文件。")
-        seen.add(str(sub).casefold())
+        seen.add(key)
         files.append((item, str(sub)))
     if not any(name.endswith(".kn5") for name in seen) or not any(
         name.startswith("ui/") and name.endswith("ui_track.json") for name in seen
@@ -161,7 +164,7 @@ class ACLink:
                 candidates.append(saved)
         except (OSError, ValueError, AttributeError):
             pass
-        override = os.environ.get("TRACKWORKBENCH_AC_ROOT")
+        override = configured("AC_ROOT", "TRACKWORKBENCH_AC_ROOT")
         if override:
             candidates.insert(0, override)
         return list(dict.fromkeys((*map(Path,candidates), *_steam_roots())))
@@ -207,6 +210,8 @@ class ACLink:
                 continue
             try:
                 marker = folder / _MARKER
+                if not marker.exists():
+                    marker = folder / _LEGACY_MARKER
                 if marker.resolve() != marker or marker.stat().st_size > 2 * 1024 * 1024:
                     continue
                 record = json.loads(marker.read_text(encoding="utf-8"))
@@ -223,7 +228,7 @@ class ACLink:
                     return folder,"current"
                 actual={p.relative_to(folder).as_posix() for p in folder.rglob("*")
                         if p.is_file() or p.is_symlink() or (hasattr(p,"is_junction") and p.is_junction())}
-                if actual==set(sums)|{_MARKER}:
+                if actual==set(sums)|{marker.name}:
                     return folder,"update"
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 pass

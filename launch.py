@@ -9,7 +9,7 @@ from trackbench import VERSION
 
 
 def make_parser():
-    parser = argparse.ArgumentParser(description="Track Workbench")
+    parser = argparse.ArgumentParser(description="TrackWorm")
     parser.add_argument("--version", action="version", version=VERSION)
     parser.add_argument("--licenses", action="store_true", help="Show application and dependency licenses")
     parser.add_argument("--route", type=Path, help="GPX, KML, GeoJSON or CSV input")

@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<osm version="0.6" generator="Track Workbench original sample">
+<osm version="0.6" generator="TrackWorm original sample">
   <node id="1" lat="40.0100" lon="10.0085"><tag k="name" v="Quarry Gate"/></node>
   <node id="2" lat="40.0102" lon="10.0103"/>
   <node id="3" lat="40.0105" lon="10.0120"><tag k="name" v="Hill View"/></node>

@@ -63,7 +63,7 @@ export function mapSettings() {
     read(){const rule=forest.read();return {road_profile:el('road-profile').value,road_material:el('road-material').value,ground_material:el('ground-material').value,vegetation_density:rule.density,vegetation_distribution:rule.distribution};},
     restore(settings={}){
       el('road-profile').value=settings.road_profile || 'flat';restoredRoad=settings.road_material || 'asphalt';el('road-material').value=restoredRoad;el('ground-material').value=settings.ground_material || 'grass';
-      el('drive-width-min').value=settings.drive_width_min ?? 6;el('terrain-coverage').value=settings.terrain_coverage || 'auto';
+      el('drive-width-min').value=settings.drive_width_min ?? '';el('terrain-coverage').value=settings.terrain_coverage || 'auto';
       el('corridor-threshold').value=settings.corridor_threshold_km ?? 10;el('corridor-radius').value=settings.corridor_radius_m ?? 150;
       forest.restore({density:settings.vegetation_density,distribution:settings.vegetation_distribution});
       road.value=settings.road_spacing ?? settings.road_step ?? presets[1].road;terrain.value=settings.terrain_spacing ?? settings.terrain_step ?? presets[1].terrain;

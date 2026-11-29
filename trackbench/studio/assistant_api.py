@@ -16,7 +16,7 @@ from .project_api import submit_plants
 from .recipe import compile_recipe
 
 
-SKILL_DIR = Path(__file__).parent / "data" / "skills" / "track-workbench"
+SKILL_DIR = Path(__file__).parent / "data" / "skills" / "trackworm"
 TEXT_TYPES = {".md", ".txt", ".json", ".geojson", ".csv"}
 ARTIFACTS = {"artifacts/metadata.json": "metadata", "artifacts/attribution.txt": "attribution"}
 

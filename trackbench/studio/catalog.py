@@ -2,11 +2,11 @@
 
 from dataclasses import dataclass
 from math import ceil, floor, log2
-import os
 from pathlib import Path
 from threading import Lock
 
 from .. import VERSION
+from ..paths import configured
 from ..backend.elevation import ElevationSource, load_local_elevation
 from ..backend.geography import Bounds
 from ..backend.osm import OSM_ATTRIBUTION, RoadNetwork, load_network, search_places
@@ -173,8 +173,8 @@ class Sources:
             self.sample_center = list(SAMPLE_CENTER)
         self.bundled = sample_backend(cache)
         self.sample_overlay = sample_overlay
-        self.online = MapBackend(cache, overpass=os.environ.get("TRACKBENCH_OVERPASS") or None)
-        self.photon = Photon(cache, os.environ.get("TRACKBENCH_PHOTON", ""))
+        self.online = MapBackend(cache, overpass=configured("OVERPASS", "TRACKBENCH_OVERPASS") or None)
+        self.photon = Photon(cache, configured("PHOTON", "TRACKBENCH_PHOTON", ""))
         self._lock = Lock()
         self._imported = None
         self._tiles = {}
@@ -193,10 +193,10 @@ class Sources:
         label = f"本地 OSM · {imported.name}" if imported else "离线样例 · OpenStreetMap"
         if tiles:
             label += f" · 本地高程 {len(tiles)} 张"
-        tile_url = os.environ.get("TRACKBENCH_TILE_URL", OSM_TILES)
+        tile_url = configured("TILE_URL", "TRACKBENCH_TILE_URL", OSM_TILES)
         if tile_url.casefold() == "off":
             tile_url = ""
-        value = {"version": VERSION, "center": center, "zoom": zoom,
+        value = {"product": "TrackWorm", "version": VERSION, "center": center, "zoom": zoom,
                  "sample_bounds": list(self.sample_bounds.as_tuple()), "tile_url": tile_url,
                  "source_label": label, "attribution": OSM_ATTRIBUTION, "photon": self.photon.enabled}
         if imported:

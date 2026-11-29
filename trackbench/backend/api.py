@@ -8,6 +8,7 @@ import socket
 from threading import Lock
 from uuid import uuid4
 
+from .. import VERSION
 from .pipeline import MODES
 from .scene import SceneSettings
 
@@ -62,7 +63,8 @@ def make_service(backend, output_directory, port=8765):
             if not self.allowed():
                 self.send_json(403, {"error": "服务仅供本机使用。"})
             elif self.path in ("/", "/health"):
-                self.send_json(200, {"service": "trackbench-core", "api": 1, "modes": MODES})
+                self.send_json(200, {"service": "trackbench-core", "product": "TrackWorm", "version": VERSION,
+                                     "api": 1, "modes": MODES})
             else:
                 self.send_json(404, {"error": "接口不存在。"})
 

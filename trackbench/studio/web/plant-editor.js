@@ -16,6 +16,7 @@ function makeGround(grid) {
   const w=grid.width,h=grid.height,values=grid.samples,canvas=document.createElement('canvas');
   canvas.width=w;canvas.height=h;
   const ctx=canvas.getContext('2d'),image=ctx.createImageData(w,h);
+  const color=grid.color||[149,139,115];
   let min=Infinity,max=-Infinity;
   for(const value of values)if(Number.isFinite(value)){min=Math.min(min,value);max=Math.max(max,value);}
   for(let y=0;y<h;y++)for(let x=0;x<w;x++){
@@ -23,7 +24,9 @@ function makeGround(grid) {
     const left=values[y*w+Math.max(0,x-1)],up=values[Math.max(0,y-1)*w+x];
     const height=(v-min)/Math.max(1,max-min);
     const shade=bound((v-(left ?? v))*.9+(v-(up ?? v))*.65,-20,22);
-    const p=index*4;image.data[p]=image.data[p+1]=image.data[p+2]=133+height*52+shade;image.data[p+3]=255;
+    const p=index*4;
+    for(let k=0;k<3;k++)image.data[p+k]=color[k]*.64+255*.36+(height-.3)*48+shade;
+    image.data[p+3]=255;
   }
   ctx.putImageData(image,0,0);return canvas;
 }
@@ -52,19 +55,31 @@ export async function openPlantEditor(id,{onSaved}={}) {
   let wantsFocus=false,scatter=null,scattering=false;
   const forest=forestControls(get('forest'),'editor');
   const dirty=()=>!!scatter||added.size>0||removed.size>0;
+  const atlas=new Image();
+  const nativeSpecimens=new Map();
+  atlas.onload=()=>{if(!closed && palette.size)speciesInfo();};
+  atlas.src='/assets/surfaces/foliage.webp';
   function specimen(entry){
     const canvas=get('specimen'),g=canvas.getContext('2d'),W=canvas.width,H=canvas.height;
-    g.clearRect(0,0,W,H);g.fillStyle='#ededed';g.fillRect(0,0,W,H);
-    const [base,mid,shoulder,lowR,highR]=entry.profile || [.34,.62,.84,.58,.78];
+    g.clearRect(0,0,W,H);g.fillStyle='#edf1f3';g.fillRect(0,0,W,H);
+    const [base,mid]=entry.profile || [.34,.62];
     const pixels=Math.min(W*.65/(2*entry.radius),H*.79/entry.height),height=entry.height*pixels,r=entry.radius*pixels,x=W*.5,y=H*.9;
-    g.strokeStyle='#c6c6c6';g.lineWidth=1;g.beginPath();g.moveTo(22,y);g.lineTo(W-22,y);g.stroke();
+    g.strokeStyle='#bac5cc';g.lineWidth=1;g.beginPath();g.moveTo(22,y);g.lineTo(W-22,y);g.stroke();
     g.fillStyle='rgba(83,83,83,.16)';g.beginPath();g.ellipse(x+r*.13,y,r*.64,5,0,0,Math.PI*2);g.fill();
+    if(entry.preview?.startsWith('data:image/webp;base64,')){
+      let photo=nativeSpecimens.get(entry.model_name);
+      if(!photo){
+        photo=new Image();nativeSpecimens.set(entry.model_name,photo);
+        photo.onload=()=>{if(!closed && get('species').value===entry.id)specimen(entry);};
+        photo.src=entry.preview;
+      }
+      if(photo.naturalWidth){const size=H*.86;g.drawImage(photo,(W-size)/2,y-size,size,size);}
+      get('specimen-name').textContent=entry.model_name+' · '+entry.source;
+      return;
+    }
     g.fillStyle='#765e47';g.beginPath();g.moveTo(x-height*.019,y);g.lineTo(x+height*.019,y);g.lineTo(x+height*.011,y-mid*height);g.lineTo(x-height*.011,y-mid*height);g.fill();
-    const rgb=/^#([0-9a-f]{6})$/i.exec(entry.color),color=rgb?Number.parseInt(rgb[1],16):0x476e49;
-    function ring(level,radius){return Array.from({length:7},(_,i)=>{const a=(i+.18)*2*Math.PI/7;return [x+Math.cos(a)*radius*r,y-level*height+Math.sin(a)*radius*r*.15,Math.sin(a)];});}
-    const rings=[ring(base,lowR),ring(mid,1),ring(shoulder,highR),ring(1,0)],faces=[];
-    for(let j=0;j<3;j++)for(let i=0;i<7;i++){const k=(i+1)%7,vertices=[rings[j][i],rings[j][k],rings[j+1][k],rings[j+1][i]];faces.push({vertices,depth:vertices.reduce((s,v)=>s+v[2],0),light:.68+.25*(1+Math.cos((i+1)*2*Math.PI/7))+.035*j});}
-    for(const face of faces.sort((a,b)=>a.depth-b.depth)){const rgb=[color>>16,(color>>8)&255,color&255].map(v=>Math.min(255,Math.round(v*face.light)));g.fillStyle='rgb('+rgb.join(',')+')';g.beginPath();g.moveTo(...face.vertices[0].slice(0,2));for(const v of face.vertices.slice(1))g.lineTo(v[0],v[1]);g.closePath();g.fill();}
+    const cell=atlas.naturalWidth/2,i=entry.atlas_cell ?? 0;
+    if(cell)g.drawImage(atlas,(i%2)*cell,Math.floor(i/2)*cell,cell,cell,x-r,y-height,2*r,height*(1-base*.76));
     get('specimen-name').textContent=entry.name || entry.id;
   }
   function speciesInfo(){
@@ -108,20 +123,20 @@ export async function openPlantEditor(id,{onSaved}={}) {
     if(closed||!scene||!world||!ctx)return;
     const W=plan.clientWidth,H=plan.clientHeight;if(!W||!H)return;
     const density=Math.min(devicePixelRatio||1,2);if(plan.width!==Math.round(W*density)||plan.height!==Math.round(H*density)){plan.width=Math.round(W*density);plan.height=Math.round(H*density);}
-    ctx.setTransform(density,0,0,density,0,0);ctx.fillStyle='#373737';ctx.fillRect(0,0,W,H);
+    ctx.setTransform(density,0,0,density,0,0);ctx.fillStyle=document.documentElement.dataset.theme==='dark'?'#25333b':'#e3e9eb';ctx.fillRect(0,0,W,H);
     const dx=world[2]-world[0],dz=world[3]-world[1];scale=Math.min((W-24)/Math.max(.1,dx),(H-24)/Math.max(.1,dz))*zoom;
     ctx.translate(W/2,H/2);ctx.scale(scale,scale);ctx.translate(-center[0],-center[1]);
-    ctx.fillStyle='#707070';ctx.fillRect(world[0],world[1],dx,dz);
+    ctx.fillStyle='#b7af98';ctx.fillRect(world[0],world[1],dx,dz);
     if(ground)ctx.drawImage(ground,world[0],world[1],dx,dz);
-    ctx.strokeStyle='#c2c2c2';ctx.lineWidth=1/scale;ctx.strokeRect(world[0],world[1],dx,dz);
-    ctx.strokeStyle='#ebebeb';ctx.lineWidth=Math.max(1/scale,2);if(roadPath)ctx.stroke(roadPath);
+    ctx.strokeStyle='#a6b3a9';ctx.lineWidth=1/scale;ctx.strokeRect(world[0],world[1],dx,dz);
+    ctx.strokeStyle='#fff4d5';ctx.lineWidth=Math.max(1/scale,2);if(roadPath)ctx.stroke(roadPath);
     const nw=xy(0,0),se=xy(W,H);
     eachPlant((key,p)=>{
       if(p.x<nw[0]-25||p.x>se[0]+25||p.z<nw[1]-25||p.z>se[1]+25)return;
       const spec=palette.get(p.species),r=Math.max(2.2/scale,(spec?.radius || 1.8)*(p.scale || 1));
       ctx.fillStyle=spec?.color || '#436d4b';ctx.beginPath();ctx.arc(p.x,p.z,r,0,2*Math.PI);ctx.fill();
       if(added.has(key)||key===selected){ctx.strokeStyle='#ebebeb';ctx.lineWidth=1/scale;ctx.stroke();
-        if(key===selected){ctx.beginPath();ctx.arc(p.x,p.z,Math.max(r+3/scale,9/scale),0,Math.PI*2);ctx.strokeStyle='#e7e7e7';ctx.lineWidth=2/scale;ctx.stroke();}}
+        if(key===selected){ctx.beginPath();ctx.arc(p.x,p.z,Math.max(r+3/scale,9/scale),0,Math.PI*2);ctx.strokeStyle='#18bca9';ctx.lineWidth=2.5/scale;ctx.stroke();}}
     });
     get('zoom').textContent=Math.round(zoom*100)+'%';
   }

@@ -6,16 +6,18 @@ import tkinter as tk
 from .materials import MATERIALS, is_ground
 
 
-BACKGROUND = "#f5f5f5"
-GRID = "#dfdfdf"
-LABEL = "#505050"
+BACKGROUND = "#f2f5f7"
+GRID = "#d9e3e7"
+LABEL = "#445661"
 ACCENT = "#18bca9"
 COLORS = {
-    "terrain": (172, 172, 172),
+    "terrain": MATERIALS["terrain"][1],
     "vegetation": (61, 125, 84), "bark": (129, 93, 65),
     "road": MATERIALS["road"][1],
-    "paint": (224, 224, 224),
-    "rail": (152, 152, 152),
+    "paint": MATERIALS["paint"][1],
+    "paint_yellow": MATERIALS.get("paint_yellow",(None,(218,183,76)))[1],
+    "leaf_cards": MATERIALS["leaf_cards"][1],
+    "rail": MATERIALS["rail"][1],
     **{key: MATERIALS[key][1] for key in ("road_coarse","road_patched","road_concrete","road_gravel",
                                           "ground_earth","ground_rock")},
 }
@@ -213,7 +215,7 @@ class HeightProfile(tk.Canvas):
         self.create_text(8, bottom - 8, text=f"{low:.0f} m", anchor="nw", fill=LABEL,
                          font=("Consolas", 9))
         bins = [axis for line in points for axis in line]
-        self.create_polygon([left, bottom, *bins, right, bottom], fill="#d8d8d8", outline="")
+        self.create_polygon([left, bottom, *bins, right, bottom], fill="#cdeae7", outline="")
         self.create_line(bins, fill=ACCENT, width=2)
         self.create_text(right, bottom + 8, text=f"{length / 1000:.2f} km", anchor="ne",
                          fill=LABEL, font=("Consolas", 9))

@@ -28,7 +28,7 @@ FONT = "Microsoft YaHei UI"
 class Workbench(tk.Tk):
     def __init__(self, route_path=None, smoke_dir=None):
         super().__init__()
-        self.title("赛道工作台 · Track Workbench")
+        self.title("TrackWorm")
         self.configure(background=BASE)
         self.geometry("1280x820")
         self.minsize(955, 695)
@@ -111,8 +111,8 @@ class Workbench(tk.Tk):
         mark.create_line(19, 12, 19, 27, dash=(4, 3), fill=ACCENT, width=2)
         title = ttk.Frame(header)
         title.pack(side="left")
-        ttk.Label(title, text="赛道工作台", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(title, text=f"TRACK WORKBENCH  /  DEMO {VERSION}", style="SubTitle.TLabel").pack(anchor="w")
+        ttk.Label(title, text="TrackWorm", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(title, text=f"路线编辑器  /  {VERSION}", style="SubTitle.TLabel").pack(anchor="w")
         self._button(header, "导出 AC ZIP", self.export_zip, main=True).pack(side="right")
         self._button(header, "导出 OBJ", self.export_geometry).pack(side="right", padx=(5, 10))
         self._button(header, "保存项目", self.write_project).pack(side="right", padx=5)
@@ -295,8 +295,8 @@ class Workbench(tk.Tk):
             self.after(250, self._run_smoke)
 
     def write_project(self):
-        path = filedialog.asksaveasfilename(parent=self, title="保存项目", defaultextension=".trackbench.json",
-                                            initialfile="赛道.trackbench.json", filetypes=[("项目", "*.trackbench.json")])
+        path = filedialog.asksaveasfilename(parent=self, title="保存项目", defaultextension=".trackworm.json",
+                                            initialfile="赛道.trackworm.json", filetypes=[("TrackWorm 工程", "*.trackworm.json")])
         if path:
             try:
                 save_project(self._project(), path)
@@ -306,7 +306,7 @@ class Workbench(tk.Tk):
 
     def read_project(self):
         path = filedialog.askopenfilename(parent=self, title="打开项目",
-                                          filetypes=[("项目", "*.trackbench.json"), ("JSON", "*.json")])
+                                          filetypes=[("TrackWorm 工程", "*.trackworm.json *.trackbench.json"), ("JSON", "*.json")])
         if path:
             self._run_task("正在读取项目…", lambda: load_project(path), self._project_loaded)
 
@@ -344,8 +344,8 @@ class Workbench(tk.Tk):
         destination = self.smoke_dir
         destination.mkdir(parents=True, exist_ok=True)
         project = self.built_project
-        save_project(project, destination / "sample.trackbench.json")
-        restored = load_project(destination / "sample.trackbench.json")
+        save_project(project, destination / "sample.trackworm.json")
+        restored = load_project(destination / "sample.trackworm.json")
         if restored != project:
             self._show_error("Project did not survive round-trip")
             return
@@ -367,7 +367,7 @@ class Workbench(tk.Tk):
             self.after(3200, self._close)
 
         def export_sample():
-            archive = export_ac(self.model, destination / "Ridge_Loop_AC.zip", track_id="trackbench_ridge_demo")
+            archive = export_ac(self.model, destination / "Ridge_Loop_AC.zip", track_id="trackworm_ridge_demo")
             model = export_obj(self.model, destination / "Ridge_Loop.obj")
             return {"ac": archive, "obj": model}
 

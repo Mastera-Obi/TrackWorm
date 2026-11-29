@@ -3,12 +3,12 @@
 from dataclasses import dataclass
 from functools import lru_cache
 from io import BytesIO
-from math import ceil
+from math import ceil, floor, log10
 import os
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from .backend.progress import checkpoint
 from .materials import is_ground, is_road
@@ -93,8 +93,10 @@ def _terrain(frame, ground, progress):
         normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-8)
         light = np.clip(normals @ np.array([-.55,.62,-.55]), -.45, 1.)
         altitude = (tri[:,:,1].mean(axis=1)-low)/max(1.,high-low)
-        rgb = (np.array([134,134,134]) + light[:,None]*[48,48,48] +
-               altitude[:,None]*[37,37,37]).clip(0,255).astype(np.uint8).tolist()
+        # Hypsometric tints follow the elevation of the exported mesh.
+        stops = np.array([[155,177,142],[203,187,151],[225,214,195]])
+        colors = np.column_stack([np.interp(altitude,[0,.55,1],channel) for channel in stops.T])
+        rgb = (colors + (light[:,None]-.58)*54).clip(0,255).astype(np.uint8).tolist()
         for i, (triangle, color) in enumerate(zip(pixels,rgb)):
             if i % 4096 == 0:
                 checkpoint(progress)
@@ -114,7 +116,7 @@ def _terrain(frame, ground, progress):
                     lines[which,filled[which]] = (a[which]+t*(b[which]-a[which]))[:,(0,2)]
                     filled[which] += 1
                 for segment in frame.points(lines[filled==2]).reshape(-1,4).tolist():
-                    pen.line(segment, fill=(148,148,148,255))
+                    pen.line(segment, fill=(147,135,109,255))
     return result
 
 
@@ -187,8 +189,10 @@ def _frame_origin(scene):
     return Bounds(*bounds).frame() if bounds else None
 
 
-def _context_map(frame, world, context, progress):
-    image = Image.new("RGB",frame.size,"#f3f3f3")
+def _context_map(frame, world, context, relief, progress):
+    image = Image.new("RGB",frame.size,"#f2efe5")
+    if relief is not None:
+        image.paste(relief,mask=relief.getchannel("A"))
     if world is None:
         return image, False
     pen = ImageDraw.Draw(image)
@@ -209,23 +213,32 @@ def _context_map(frame, world, context, progress):
         if np.any(points.max(axis=0)<0) or np.any(points.min(axis=0)>=frame.size):
             continue
         props = feature.get("properties",{})
-        major = props.get("highway") in ("motorway","trunk","primary","secondary","tertiary")
-        lines.append((points.reshape(-1).tolist(),4 if major else 2))
+        kind = props.get("highway")
+        if kind in ("motorway","trunk","primary"):
+            style = (4,"#c49071","#f1b589")
+        elif kind in ("secondary","tertiary"):
+            style = (3,"#b39d72","#f8e3a7")
+        elif kind in ("path","footway","bridleway","steps","pedestrian","cycleway"):
+            style = (1,None,"#809aaa" if kind=="cycleway" else "#b39883")
+        else:
+            style = (2,"#b2ada0","#fffdf8")
+        lines.append((points.reshape(-1).tolist(),*style))
         name = props.get("name")
         x,y = points[len(points)//2]
         if isinstance(name,str) and name and name not in names and 32<x<frame.size[0]-65 and 20<y<frame.size[1]-30:
             labels.append((int(x),int(y),name[:22]))
             names.add(name)
-    for points,width in lines:
-        pen.line(points,fill="#c6c6c6",width=width+2,joint="curve")
-    for points,width in lines:
-        pen.line(points,fill="white",width=width,joint="curve")
+    for points,width,casing,_ in lines:
+        if casing:
+            pen.line(points,fill=casing,width=width+2,joint="curve")
+    for points,width,_,ink in lines:
+        pen.line(points,fill=ink,width=width,joint="curve")
     placed = []
     for x,y,label in labels:
         box = pen.textbbox((x+3,y-3),label,font=_font(11),anchor="ls")
         if any(box[0]<r+8 and l-8<box[2] and box[1]<b+6 and t-6<box[3] for l,t,r,b in placed):
             continue
-        pen.text((x+3,y-3),label,font=_font(11),anchor="ls",fill="#656565",stroke_width=1,stroke_fill="white")
+        pen.text((x+3,y-3),label,font=_font(11),anchor="ls",fill="#494d4d",stroke_width=1,stroke_fill="#fffdf8")
         placed.append(box)
     return image, bool(lines)
 
@@ -248,36 +261,17 @@ def _snapshot_layer(frame,world,snapshot):
     f = (bounds.north-world.lat-frame.dz/world.north_scale)*scale_y
     if c>=w or f>=h or c+frame.size[0]*a<=0 or f+frame.size[1]*e<=0:
         return None
-    # Retain quiet water and building colours; reserve saturated colour for generated roads.
-    grey = ImageOps.grayscale(source)
-    paper = np.asarray(ImageOps.colorize(grey,(80,81,84),(250,250,251)),dtype=float)
-    rgb = np.asarray(source,dtype=float)
-    r,g,b = rgb[:,:,0],rgb[:,:,1],rgb[:,:,2]
-    saturation = np.where((g>r+6)&(g>b+6),0,np.where((b>r+10)&(b>=g),.46,.30))
-    toned = paper + (rgb-np.asarray(grey)[:,:,None])*saturation[:,:,None]
-    muted = Image.fromarray(toned.clip(0,255).astype(np.uint8)).convert("RGBA")
-    return muted.transform(frame.size,Image.Transform.AFFINE,(a,0,c,0,e,f),
+    return source.convert("RGBA").transform(frame.size,Image.Transform.AFFINE,(a,0,c,0,e,f),
                            resample=Image.Resampling.BILINEAR,fillcolor=(0,0,0,0))
 
 
 def _map_panel(frame,scene,backdrop,ground,progress):
     world = _frame_origin(scene)
-    base, context_drawn = _context_map(frame,world,backdrop.get("context"),progress)
+    relief = _terrain(frame,ground,progress) if ground else None
+    base, context_drawn = _context_map(frame,world,backdrop.get("context"),relief,progress)
     shot = _snapshot_layer(frame,world,backdrop.get("snapshot"))
     if shot is not None:
         base.paste(shot,mask=shot.getchannel("A"))
-    relief = _terrain(frame,ground,progress)
-    if ground:
-        alpha = relief.getchannel("A")
-        if shot is not None or context_drawn:
-            values = np.asarray(relief.convert("L"),dtype=float)
-            inside = np.asarray(alpha)>0
-            if inside.any():
-                weight = np.asarray(alpha.filter(ImageFilter.MinFilter(9)).filter(ImageFilter.GaussianBlur(4)))/255
-                delta = np.clip((values-np.median(values[inside]))*.70,-30,22)*weight*inside
-                base = Image.fromarray(np.clip(np.asarray(base)+delta[:,:,None],0,255).astype(np.uint8))
-        else:
-            base.paste(relief.convert("RGB"),mask=alpha)
     credit = (backdrop["snapshot"]["attribution"] if shot is not None else
               (backdrop.get("context") or {}).get("attribution","© OpenStreetMap contributors") if context_drawn else "")
     return base, credit
@@ -288,7 +282,7 @@ def _poster(model, scene, network, backdrop, mode, area, roads, ground, route, p
     cover = Image.new("RGB",(width,height),"#ffffff")
     pen = ImageDraw.Draw(cover)
     pen.rectangle((0,0,140,5), fill=SWAY)
-    pen.text((31,20),"SWAY  /  SIGNIFICANCE",font=_font(17,True),fill="#242424")
+    pen.text((31,17),"TrackWorm",font=_font(23,True),fill="#23343c")
     label = LABELS.get(mode, "赛道")
     pen.text((width-30,22),label,font=_font(19),fill="#3a3a3a",anchor="rt")
     ground_bounds = _bounds([v[:,(0,2)] for v,_ in ground+roads] + [route])
@@ -303,8 +297,8 @@ def _poster(model, scene, network, backdrop, mode, area, roads, ground, route, p
         drawing = ImageDraw.Draw(surface)
         drawing.line(path.reshape(-1).tolist(),fill="#303b40",width=5,joint="curve")
         drawing.line(path.reshape(-1).tolist(),fill=SWAY,width=3,joint="curve")
-        for (x,z),mark in zip((path[0],path[-1]),("A","B")):
-            drawing.ellipse((x-8,z-8,x+8,z+8), fill="#202020", outline="#ffffff",width=2)
+        for (x,z),mark,ink in zip((path[0],path[-1]),("A","B"),("#146d66","#a65b31")):
+            drawing.ellipse((x-8,z-8,x+8,z+8), fill=ink, outline="#ffffff",width=2)
             drawing.text((x,z),mark,font=_font(10,True),fill="#ffffff",anchor="mm")
     cover.paste(surface,(30,67))
     if credit:
@@ -314,9 +308,11 @@ def _poster(model, scene, network, backdrop, mode, area, roads, ground, route, p
         pen.rectangle((780-w-6,461,784,479),fill="#ffffff")
         pen.text((780,470),credit,font=font,anchor="rm",fill="#3b3b3b")
     right = (808,67,1090,480)
-    pen.rectangle(right,fill="#f4f4f4")
+    pen.rectangle(right,fill="#edf3f5")
     pen.text((828,87),"全路网线图" if area else "路线图" if mode!="terrain" else "地形范围",
-             fill="#303030",font=_font(19,True))
+             fill="#324b58",font=_font(19,True))
+    pen.polygon([(1063,94),(1059,104),(1063,102),(1067,104)],fill="#607987")
+    pen.text((1063,91),"N",font=_font(9,True),fill="#607987",anchor="ms")
     inset = Frame.fit(_bounds([v[:,(0,2)] for v,_ in roads] if area else [route]) if mode!="terrain"
                       else ground_bounds,(246,264),15)
     inset_mask = _wire(inset,scene,network,area,roads,route,progress)
@@ -324,7 +320,7 @@ def _poster(model, scene, network, backdrop, mode, area, roads, ground, route, p
         relief = _terrain(inset,ground,progress)
         cover.paste(relief,(826,151),relief)
     else:
-        cover.paste("#414141",(826,151,1072,415),inset_mask)
+        cover.paste("#354f5c",(826,151,1072,415),inset_mask)
         if mode=="area_with_route" and len(route)>1:
             pts = inset.points(route)+[826,151]
             pen.line(pts.reshape(-1).tolist(),fill="#202020",width=4,joint="curve")
@@ -337,7 +333,15 @@ def _poster(model, scene, network, backdrop, mode, area, roads, ground, route, p
         ("路网总长" if mode=="free_roam" else "路线长度")+f"  {metres/1000:.2f} km"
         if isinstance(metres,(float,int)) and metres>0 else label)
     pen.text((31,585),stats,font=_font(17),fill="#454545")
-    pen.text((1090,585),"TRACK WORKBENCH",font=_font(17,True),fill="#545454",anchor="rt")
+    target = frame.scale*100
+    step = 10**floor(log10(target))
+    ruler = max(factor*step for factor in (1,2,5,10) if factor*step<=target)
+    left = 1090-round(ruler/frame.scale)
+    pen.line((left,604,1090,604),fill="#506878",width=2)
+    for x in (left,1090):
+        pen.line((x,598,x,605),fill="#506878",width=2)
+    units = f"{ruler/1000:g} km" if ruler>=1000 else f"{ruler:g} m"
+    pen.text((1090,597),units,font=_font(12),fill="#425a67",anchor="rs")
     return _png(cover)
 
 

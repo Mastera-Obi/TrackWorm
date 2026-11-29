@@ -24,7 +24,7 @@ from ..backend.products import FORMATS, export_products, load_project
 from ..backend.scene import SceneSettings
 from ..backend.selection import SelectionArea
 from ..geometry import Settings, build_track
-from ..project import load_project as load_legacy_project
+from ..project import CLASSIC_FORMATS, load_project as load_legacy_project
 from ..route import load_height_tiles, load_route, looks_closed
 from . import assistant_api, project_api
 from .ac_link import ACLink
@@ -75,10 +75,12 @@ def _scene_settings(value, mode):
     aliases = {"road_width": "road_width", "road_spacing": "road_step", "terrain_spacing": "terrain_step",
                **{k:k for k in ("vegetation","guardrails","vegetation_density","vegetation_distribution",
                                 "road_profile","road_material","ground_material","max_grade","smoothing","side_blend",
-                                "drive_width_min","terrain_coverage","corridor_threshold_km","corridor_radius_m")}}
+                                "drive_width_min","road_environment","road_markings","width_compensation","scenery_assets","asset_track",
+                                "terrain_coverage","corridor_threshold_km","corridor_radius_m")}}
     settings = {}
     for key, number in _fields(value, aliases).items():
-        if key in ("road_profile","road_material","ground_material","vegetation_distribution","terrain_coverage"):
+        if key in ("road_profile","road_material","ground_material","vegetation_distribution","terrain_coverage",
+                   "road_environment","road_markings","scenery_assets","asset_track"):
             if not isinstance(number,str):
                 raise ValueError("请从选项中选择道路、材质和植被设置。")
             settings[key]=number
@@ -87,7 +89,7 @@ def _scene_settings(value, mode):
             checked = _bool(number, "植被选项" if key == "vegetation" else "护栏选项")
             settings[key] = checked and (mode != "terrain" or key != "guardrails")
             continue
-        if number is None and key == "road_width":
+        if number is None and key in ("road_width", "width_compensation", "drive_width_min"):
             continue
         try:
             valid = type(number) in (int, float) and isfinite(number)
@@ -158,20 +160,20 @@ def _import_suffix(name):
         raise ValueError("请选择有效的本地文件名。")
     suffix = ".osm.json" if name.casefold().endswith(".osm.json") else Path(name).suffix.casefold()
     if suffix not in _UPLOAD_LIMITS:
-        raise ValueError("文件类型须为 GPX、KML、GeoJSON、CSV、TrackWorkbench 工程、OSM 或 HGT。")
+        raise ValueError("文件类型须为 GPX、KML、GeoJSON、CSV、TrackWorm 工程、OSM 或 HGT。")
     if suffix == ".hgt" and not re.fullmatch(r"[NS][0-9]{2}[EW][0-9]{3}\.hgt", name, re.IGNORECASE):
         raise ValueError("HGT 文件名须包含瓦片经纬度，例如 N22E114.hgt。")
     return suffix
 
 
 def _legacy_format(path, name):
-    if name.casefold().endswith(".trackbench.json"):
+    if name.casefold().endswith((".trackworm.json", ".trackbench.json")):
         return True
     if path.suffix != ".json":
         return False
     with path.open(encoding="utf-8-sig") as file:
         data = json.load(file)
-    return isinstance(data, dict) and data.get("format") == "track-workbench"
+    return isinstance(data, dict) and data.get("format") in CLASSIC_FORMATS
 
 
 def _import_model(path, name, height_uploads, progress):
@@ -331,6 +333,7 @@ class _Studio:
         saved_request={k:v for k,v in request.items() if k not in ("project_id","revision_token")}
         content_id=(self.jobs.library.file(target["id"],"project").stem if target and target["has_project"] else None)
         def run(directory, progress):
+            backend.ac_root = self.ac.root() if settings.scenery_assets == "auto" else None
             model, result = backend.build_with_model(
                 mode, directory, name=name, track_id=content_id, bounds=bounds, terrain=terrain, **padding,
                 start=request.get("start"), end=request.get("end"), road_scope=scope, settings=settings,
@@ -373,11 +376,11 @@ def _asset_root():
     for directory in candidates:
         if (directory / "index.html").is_file():
             return directory.resolve()
-    raise FileNotFoundError("未找到赛道工作台的网页资源。")
+    raise FileNotFoundError("未找到 TrackWorm 的网页资源。")
 
 
 class _Handler(BaseHTTPRequestHandler):
-    server_version = "TrackWorkbench"
+    server_version = "TrackWorm"
     sys_version = ""
 
     def setup(self):

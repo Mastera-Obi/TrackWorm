@@ -1,12 +1,14 @@
-# 赛道工作台 0.6.0-beta.1
+# TrackWorm 0.7.0-beta.1
 
 在地图上搜索地点、点选 A/B 或框选一片区域，一键生成 Assetto Corsa 赛道、可编辑的道路和山体。可选择是否生成植被、路侧护栏、步道和地形。
 
 ## Windows 程序与安装
 
-- 双击 **TrackWorkbench-0.6.0-beta.1.exe**。首次进入可选「简明模式」或「硬核模式」。「模式与外观」可随时切换浅色、深色或跟随系统。界面和封面以白色为主，SWAY 标志的蓝青色用于路线、焦点和进度。三维树冠保留植被本色。Windows x64 程序内置 Python、地图前端和梧桐山样区，使用 WebView2、Edge 或 Chrome 显示工作台。
-- **TrackWorkbench-0.6.0-beta.1-Setup.exe** 安装到当前用户的应用目录。使用开始菜单打开或卸载。
+- 双击 **TrackWorm-0.7.0-beta.1.exe**。首次进入可选「简明模式」或「硬核模式」。「模式与外观」可随时切换浅色、深色或跟随系统。彩色地图展示道路、水体和绿地，SWAY 的青色标出当前走线和操作焦点。Windows x64 程序内置 Python、地图前端和梧桐山样区，使用 WebView2、Edge 或 Chrome 显示工作台。
+- **TrackWorm-0.7.0-beta.1-Setup.exe** 安装到当前用户的应用目录。使用开始菜单打开或卸载。
 - `--core --help` 查看地图后端命令，`--classic` 打开旧版离线路线编辑器，`--licenses` 查看许可。
+
+新安装的默认工程库在「文档/TrackWorm/Projects」。曾使用 TrackWorkbench 的电脑会继续在已有工程库和缓存的位置读写，原有归档、AI 设置、AC 目录和已安装赛道仍可使用。若两个名称的目录均已有数据，默认选择 TrackWorm。可用环境变量 `TRACKWORM_OUTPUT` 指定工程库、`TRACKWORM_STUDIO_DATA` 指定设置与缓存、`TRACKWORM_AC_ROOT` 指定游戏。旧版的环境变量仍可识别。
 
 重建可执行程序使用 Python 3.12 x64、Windows .NET Framework 编译器与固定版本的 WebView2 SDK。安装 `requirements-build.txt` 后执行 `scripts/build-windows.ps1 -Python .\.venv\Scripts\python.exe`。脚本自动下载并校验窗口 SDK。追加 `-InstallerCompiler <ISCC.exe 路径>` 可用 Inno Setup 6.7.0 同时构建安装程序。`scripts/package-source.py` 可重建完整源码 ZIP，分发包已含 GEOS 和 Leaflet 上游源码。
 
@@ -14,8 +16,8 @@
 
 1. **选路线。** 在地图上依次点击起点和终点，也可在左侧输入地名或 WGS 84 纬度、经度。点选候选后可拖动 A/B 标记微调。选择「独立计算返程」可生成双布局。
 2. **选择玩法。** A/B 导航生成一条行驶路线，可另算返程。A/B 自定义按你放置的途经点沿本地 OSM 路网连接。区域路网默认自由漫游，点击地图逐点绘制自定义多边形，也可拖矩形。移动顶点可调整边界。在选区内再设 A/B 和途经点后，规划走线与其他可通行支路一起保留。
-3. **选材质与精度。** 默认水平路面，也可选平顺纵坡。普通、粗粒和修补沥青、混凝土、碎石都支持材质预览。区域机动车道默认至少 6 米，显式指定宽度可覆盖该值。道路和护栏沿同一条平滑走线延伸，AC 安装包包含独立实体护栏。精度滑块提供快速到超精细四档。
-4. **生成与导出。** 点击「生成赛道」或「生成地形」。构建视图按实际任务显示路线、选区、高程和模型的生成进度，可以取消或返回地图。默认保存工程和可驾驶赛道的 AC 安装包，OBJ 和 FBX 可按需勾选。结果页可旋转缩放 3D 模型、查看道路纵剖面并下载文件。默认输出位于「文档」下的 `TrackWorkbench/Projects`。
+3. **选材质与精度。** 默认水平路面，也可选平顺纵坡。普通、粗粒和修补沥青、混凝土、碎石都支持材质预览。地图登记了路宽可直接采用，缺失时按道路等级和车道数自动补偿。道路和护栏沿同一条平滑走线延伸，AC 安装包包含独立实体护栏。精度滑块提供快速到超精细四档。
+4. **生成与导出。** 点击「生成赛道」或「生成地形」。构建视图按实际任务显示路线、选区、高程和模型的生成进度，可以取消或返回地图。默认保存工程和可驾驶赛道的 AC 安装包，OBJ 和 FBX 可按需勾选。结果页可旋转缩放 3D 模型、查看道路纵剖面并下载文件。默认输出位于「文档」下的 `TrackWorm/Projects`。
 5. **继续编辑。** 在本地植被编辑器拖动密度滑块即可整片重铺，也可点选植被、近看、删除或撤销。保存更新当前工程，勾选「另存」可建立副本。工程库支持搜索、归档、移入回收站、恢复与永久删除。旧版连续植被修订可在历史版本中展开。
 6. **进入游戏。** 确认模型后点击「安装到 AC」，安装完成即可在 Content Manager 打开当前赛道练习。没有 CM 时可通过 Steam 打开游戏。游戏设置提供 Steam 游戏库识别、所有已挂载本机磁盘检索与手动选目录。再次安装时校验已安装的生成文件，保留用户自有赛道和修改。
 
@@ -25,13 +27,13 @@
 
 在 AI 面板选服务商，填写自己的密钥，测试连接后输入操作要求。预设含 DeepSeek、通义千问、OpenAI、Google Gemini，并可填写本机模型或其他兼容接口的地址和模型名。通义千问用户可把地址换为百炼控制台显示的工作空间专属端点。默认只在当前会话使用密钥，勾选记住后由当前 Windows 用户的 DPAPI 加密保存。服务费用依照所用账户的服务商规则。 [DeepSeek](https://api-docs.deepseek.com/) · [通义千问](https://www.alibabacloud.com/help/zh/model-studio/compatibility-of-openai-with-dashscope) · [OpenAI](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) · [Google Gemini](https://ai.google.dev/gemini-api/docs/openai)
 
-模型收到当前配方、操作要求及手动勾选的工作文件摘录。它可分析结果、编写工程笔记或配方、保存草稿、更新赛道、批量重铺植被。展开待应用的操作可查看文件名、内容和参数，点击「确认应用到本机」生效。Windows 工作文件位于「文档/TrackWorkbench/Projects/工程编号/workspace」。独立源码及程序均附有可复制的 [操作 Skill](trackbench/studio/data/skills/track-workbench/SKILL.md) 和 [系统提示词](trackbench/studio/data/skills/track-workbench/system-prompt.md)。可运行程序的 --studio-server 参数查看本次服务地址。
+模型收到当前配方、操作要求及手动勾选的工作文件摘录。它可分析结果、编写工程笔记或配方、保存草稿、更新赛道、批量重铺植被。展开待应用的操作可查看文件名、内容和参数，点击「确认应用到本机」生效。Windows 工作文件位于「文档/TrackWorm/Projects/工程编号/workspace」。独立源码及程序均附有可复制的 [操作 Skill](trackbench/studio/data/skills/trackworm/SKILL.md) 和 [系统提示词](trackbench/studio/data/skills/trackworm/system-prompt.md)。可运行程序的 --studio-server 参数查看本次服务地址。
 
 深圳梧桐山随包内置 232 条 OSM 道路、同区高程格网和地形晕渲，可断网试跑。平移到其他地区会按视口请求在线底图。地名搜索先查本地数据，再调用 Photon。在线点到点驾驶路线可用 FOSSGIS 的 OSRM 汽车路由，支持独立返程，记录实际服务、吸附偏移和几何出处。框选路网读取带节点引用的 Overpass 数据；服务遇到超时或 502 会尝试覆盖该地区的独立服务器。之前成功读取的路网范围可服务其内的小选框。Mapzen Terrain Tiles 提供高程。新的联网区域需要相应服务可用，较大范围可导入本地 OSM 和高程。地图提供地形晕渲和 OSM 标准底图。
 
-打开「导入文件」可导入自己的 GPX、KML、GeoJSON、CSV、旧工程或 `.twproj`。局部 OSM 和 HGT 可用于本次地图会话。独立高程文件名保留标准经纬度名称，例如 `N22E114.hgt`。服务高级设置支持通过 `TRACKBENCH_TILE_URL`、`TRACKBENCH_PHOTON`、`TRACKBENCH_OVERPASS` 指定兼容服务；前两项填 `off` 可分别关闭外部底图和地点查询。对交互界面开发可用 `python launch.py --studio-server` 并打开终端显示的本机网址。
+打开「导入文件」可导入自己的 GPX、KML、GeoJSON、CSV、旧工程或 `.twproj`。局部 OSM 和 HGT 可用于本次地图会话。独立高程文件名保留标准经纬度名称，例如 `N22E114.hgt`。服务高级设置支持通过 `TRACKWORM_TILE_URL`、`TRACKWORM_PHOTON`、`TRACKWORM_OVERPASS` 指定兼容服务；前两项填 `off` 可分别关闭外部底图和地点查询。对交互界面开发可用 `python launch.py --studio-server` 并打开终端显示的本机网址。
 
-在线汽车路由可以通过 `TRACKBENCH_OSRM` 指向自己的 OSRM 服务，填 `off` 可改走 OSM 路网。公共驾驶路由返回中心线，路面的宽度和缺失的桥隧标签需要建模估算。默认 Mapzen 高程在插值前检查狭窄的异常负高程深坑，周围像素从至少两个方向支持插补时才局部修复。工程的高程来源记录保存处理方式、修复像素数和原始瓦片校验值。
+在线汽车路由可以通过 `TRACKWORM_OSRM` 指向自己的 OSRM 服务，填 `off` 可改走 OSM 路网。公共驾驶路由返回中心线，路面的宽度和缺失的桥隧标签需要建模估算。默认 Mapzen 高程在插值前检查狭窄的异常负高程深坑，周围像素从至少两个方向支持插补时才局部修复。工程的高程来源记录保存处理方式、修复像素数和原始瓦片校验值。
 
 导入的临时副本随会话回收，原文件和「文档」中的生成工程由用户管理。窗口关闭时，已开始的构建会完成当前任务再退出。
 
@@ -73,7 +75,21 @@ $box = '22.5605,114.1708,22.5745,114.1932'
 - `terrain` 只读高程，不查路网。纯地形可导出工程、OBJ 和 FBX。道路模式支持 `--roads-only`，路面高程仍从 DEM 读取。使用 `--terrain-step`、`--road-step`、`--road-width` 和 `--side-blend` 调整网格。A/B 模式还可调纵断面平滑距离和限坡。
 - `--osm local.osm --dem N22E114.hgt` 使用本地数据，也支持带几何或节点引用的 Overpass JSON。可重复传入 HGT。在线 DEM 缓存有瓦片 SHA-256。缺测会提示需要补齐的数据坐标。
 
-默认在线读取小范围的 [Overpass](https://dev.overpass-api.de/overpass-doc/en/preface/commons.html) 和 [AWS Mapzen Terrain Tiles](https://registry.opendata.aws/terrain-tiles/)。高程表示地形表面，山体按遥感及补充数据建模。具体来源和精度随地区变化。生成材质是程序纹理。桥面、路面精测高程、影像贴图和游戏 AI 线路需在后续制作。 [DEM 来源和署名](https://github.com/tilezen/joerd/blob/master/docs/data-sources.md)
+在线模式通过 Overpass 读取道路，通过 Mapzen Terrain Tiles 读取区域高程。高程覆盖地形表面，桥面与路面的实际高程需要额外测量。工作台的「水平」保持普通地面道路平坦，「平顺纵坡」可以控制坡度上限、沿路的平滑距离和路侧过渡距离。工作台显示的 8% 对应配方中的 `max_grade=0.08`，填 0 会关闭限坡。 [Overpass](https://dev.overpass-api.de/overpass-doc/en/preface/commons.html) · [DEM 来源和署名](https://github.com/tilezen/joerd/blob/master/docs/data-sources.md)
+
+### 路宽和标线
+
+默认采用 OSM 登记的行车道宽度，其次采用完整的逐车道标宽合计。对缺少宽度标记的路段，程序沿同一路幅和连通节点查找标宽。两端都有合适的标宽时，按沿路距离插值。只有一端有标宽时最多延用 120 米。道路等级、行车方向、已知车道数或桥隧层级发生变化会中止推算。地图直接提供的估宽会保留。以上资料均缺失时，才根据车道数、道路等级、城区环境和单向性自动补偿。工程记录每段路用到的依据及相邻参照的 OSM 道路编号。 [OSM 道路宽度](https://wiki.openstreetmap.org/wiki/Key:width) · [OSM 车道数](https://wiki.openstreetmap.org/wiki/Key:lanes)
+
+补偿按路段自动计算。以缺少标宽的典型路段为例，城市双向四车道次干道生成 15 米，城市双向六车道主干道 22 米，乡村普通双车道 7 米。分开绘制的单向车行道按本幅计算，道路宽度不含人行道。以上是模拟驾驶预设，现场标宽优先。硬核模式可调整估宽倍率和最小通行宽度。留空使用自动规则，明确指定总宽可以统一路幅。
+
+城市预设的单车道宽度参考深圳 SJG 69-2024 表 3.0.7，该表按设计速度和车型划分最小宽度。预设中的车道数和边缘余宽是程序估值。以深圳建德路公开设计为例，四车道机动车部分为 15 米，路侧设施另计。 [深圳《城市道路设计标准》](https://zjj.sz.gov.cn/attachment/1/1470/1470344/11414685.pdf) · [建德路横断面设计](https://qh.sz.gov.cn/attachment/1/1645/1645487/12482090.pdf)
+
+使用在线导航时，构建器会用 OSRM 返回的连续两个 OSM 节点编号及坐标核对原始道路，再读该路幅的车道和宽度。沿路查询会缓存。网络不可用时使用能匹配的本地数据，其余路段在各自的来源记录中标为估算。
+
+默认在本机已配置的 AC 赛道中寻找可用的路面与树木。硬核模式可以指定素材赛道，工程记录实际选用的材质与模型。选择「内置可分发素材」可在没有游戏素材的电脑上使用随程序提供的摄影纹理。所选本机赛道素材沿用其原有授权。
+
+自动标线会随路面生成并写入赛道模型。缺乏现场标线资料时会按道路类型和可用的车道信息推定，实际路口的交通组织仍需现场核实。生成结果可查每段路的宽度来源、基础宽度和补偿系数。选择关闭标线，可以单独导出无标线的路面。普通及粗粒沥青、草地、树皮与枝叶使用可离线分发的摄影纹理，详细来源见 [素材清单](trackbench/studio/data/SCENERY-CREDITS.md)。
 
 范围内的名称优先从 OSM 数据查找。可显式配置自建或获准使用的 Nominatim 兼容服务，例如 `--geocoder http://127.0.0.1:8080/search`。每次由用户提交搜索，重复查询优先读缓存。公共 Nominatim 对整体流量、署名和预填建议均有使用要求。 [Nominatim 使用规则](https://operations.osmfoundation.org/policies/nominatim/)
 

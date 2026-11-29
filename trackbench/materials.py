@@ -15,12 +15,18 @@ MATERIALS = {
     "paint": ("MARKING", (220, 220, 205), 8, .045),
     "rail": ("1WALL", (158, 169, 170), 7, .24),
     "vegetation": ("TREE_CANOPY", (76, 118, 66), 13, .015),
+    "leaf_cards": ("TREE_CANOPY", (83, 113, 59), 0, .009),
     "bark": ("TREE_TRUNK", (98, 77, 52), 11, .014),
     "road_concrete": ("1CONCRETE", (126, 122, 114), 8, .016),
     "road_gravel": ("1GRAVEL", (117, 98, 76), 26, .006),
     "ground_earth": ("1EARTH", (118, 84, 57), 16, .012),
     "ground_rock": ("1ROCK", (123, 128, 132), 13, .035),
+    "paint_yellow": ("MARKING_YELLOW", (224, 176, 51), 8, .035),
 }
+
+# AC KEY, friction, dirt accumulation, valid track.
+LOCAL_TREE_MATERIALS = tuple(f"ac_tree_{slot}" for slot in range(12))
+MATERIALS.update((key,("TREE_LOCAL",(84,107,59),0,.009)) for key in LOCAL_TREE_MATERIALS)
 
 # AC KEY, friction, dirt accumulation, valid track.
 # AC supplies rigid chassis contact for 1WALL meshes. Registering WALL here
@@ -45,6 +51,22 @@ def is_ground(material):
     return material in GROUND_MATERIALS.values()
 
 
+def has_surface_normal(material):
+    return is_road(material) or material == "terrain"
+
+
+PHOTO_CREDITS = {
+    "leaf_cards": (
+        "Leaf photography by paramecij (para), CC0 — https://opengameart.org/content/paramecijs-vegetation-base-texture-pack",
+        "Pine Tree 01 twig imagery, Poly Haven, CC0 — https://polyhaven.com/a/pine_tree_01",
+    ),
+    "bark": ("Pine Tree 01 bark, Poly Haven, CC0 — https://polyhaven.com/a/pine_tree_01",),
+    "terrain": ("Grass Ground by Charlotte Baglioni / Poly Haven, CC0 — https://polyhaven.com/a/grass_ground",),
+    "road": ("Asphalt 02 by Rob Tuytel / Poly Haven, CC0 — https://polyhaven.com/a/asphalt_02",),
+    "road_coarse": ("Asphalt 02 by Rob Tuytel / Poly Haven, CC0, combined with TrackWorm aggregate detail — https://polyhaven.com/a/asphalt_02",),
+}
+
+
 _PRESETS = {
     "asphalt": ("细粒沥青", "深灰色干燥路面，骨料细密。"),
     "asphalt_coarse": ("粗粒沥青", "裸露的浅色骨料和磨旧的灰褐色结合料。"),
@@ -58,6 +80,14 @@ _PRESETS = {
 
 
 def shader_settings(key):
+    if key == "leaf_cards":
+        return "ksTree", {"ksAmbient": .55, "ksDiffuse": .47, "ksSpecular": .009,
+                          "ksSpecularEXP": 20., "ksEmissive": 0., "ksAlphaRef": .43}
+    if key == "terrain":
+        return "ksPerPixelNM", {"ksAmbient": .40, "ksDiffuse": .55, "ksSpecular": .009,
+                                "ksSpecularEXP": 18., "ksEmissive": 0., "ksAlphaRef": 0.,
+                                "fresnelC": .001, "fresnelEXP": 5., "fresnelMaxLevel": .008,
+                                "nmObjectSpace": 0.}
     if is_road(key):
         return "ksPerPixelNM", {"ksAmbient": .32, "ksDiffuse": .39, "ksSpecular": MATERIALS[key][3],
                                 "ksSpecularEXP": 22., "ksEmissive": 0., "ksAlphaRef": 0.,
@@ -86,8 +116,8 @@ def surface_sources(road=None, ground=None):
         shader, properties = shader_settings(key)
         info = {"mesh_material": key, "ac_surface": PHYSICS[key][0], "friction": PHYSICS[key][1],
                 "texture": key + ".dds", "shader": shader, "shader_properties": properties,
-                "source": "Original Track Workbench procedural surface"}
-        if is_road(key):
+                "source": " ".join(PHOTO_CREDITS.get(key, ("Original TrackWorm procedural surface",)))}
+        if has_surface_normal(key):
             info.update(normal_texture=key + "_nm.dds", texture_size_px=512)
         sources[role] = info
     return sources

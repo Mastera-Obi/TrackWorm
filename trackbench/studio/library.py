@@ -14,6 +14,8 @@ from time import monotonic
 from uuid import uuid4
 import zipfile
 
+from ..paths import DATABASE, LEGACY_DATABASE
+
 
 ID = re.compile(r"[a-f0-9]{32}")
 FORMATS = {
@@ -69,7 +71,10 @@ class ProjectLibrary:
     def __init__(self, output):
         self.output = Path(output).resolve()
         self.output.mkdir(parents=True, exist_ok=True)
-        self.db = self.output / ".trackworkbench-projects.sqlite3"
+        self.db = self.output / DATABASE
+        previous_db = self.output / LEGACY_DATABASE
+        if not self.db.exists() and previous_db.is_file():
+            self.db = previous_db
         self.scan_lock = Lock()
         self.preview_lock = Lock()
         self.next_scan = 0
@@ -179,6 +184,7 @@ class ProjectLibrary:
                     ("vegetation", "vegetation"),
                     *((key, key) for key in ("vegetation_density", "vegetation_distribution", "road_profile",
                                              "road_material", "ground_material", "max_grade", "smoothing", "side_blend", "drive_width_min",
+                                             "road_environment","road_markings","width_compensation","scenery_assets","asset_track",
                                              "terrain_coverage","corridor_threshold_km","corridor_radius_m")),
                 )
                 if k in sets

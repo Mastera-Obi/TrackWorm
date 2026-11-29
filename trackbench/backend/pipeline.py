@@ -6,10 +6,11 @@ from hashlib import sha256
 from itertools import chain
 import json
 from math import isfinite
-import os
 from pathlib import Path
 from shapely.geometry import LineString
 
+from .. import VERSION
+from ..paths import configured, default_cache
 from ..route import GeoPoint, distance
 from . import build_view
 from .elevation import fetch_elevation, load_local_elevation
@@ -21,14 +22,10 @@ from .products import FORMATS, export_products, load_project
 from .progress import checkpoint, section, update
 from .scene import SceneSettings, build_scene
 from .selection import SelectionArea, build_coverage, clip_network
+from .route_width_tags import enrich_route
 
 
 MODES = ("route", "roundtrip", "area", "terrain")
-
-
-def default_cache():
-    local = os.environ.get("LOCALAPPDATA")
-    return Path(local) / "TrackWorkbench" / "cache" if local else Path.home() / ".cache" / "trackworkbench"
 
 
 def coordinates(value):
@@ -113,6 +110,7 @@ class MapBackend:
     terrain_endpoint: str | None = None
     dem_tiles: int = 24
     dem_zoom: int = 15
+    ac_root: Path | None = None
 
     @cached_property
     def local_network(self):
@@ -179,7 +177,7 @@ class MapBackend:
     def route_endpoint(self):
         if self.overpass or self.local_network is not None:
             return None
-        endpoint = os.environ.get("TRACKBENCH_OSRM", "").strip()
+        endpoint = configured("OSRM", "TRACKBENCH_OSRM", "").strip()
         return None if endpoint.casefold() == "off" else endpoint or DEFAULT_OSRM
 
     def plan(self, start, end, *, roundtrip=False, bounds=None, network_padding=700, scene_padding=100,
@@ -323,6 +321,13 @@ class MapBackend:
                 network_padding=network_padding, start_match=start_match, end_match=end_match,
                 route_mode=route_mode, waypoints=waypoints, polygon=polygon, _capture_network=capture_network, **route_progress,
             )
+            if (network.provenance or {}).get("kind")=="osrm-driving":
+                update(progress, 20, "正在用 OSM 节点核对沿路的等级、方向与车道数")
+                network,routes=enrich_route(network,routes,self.cache_dir,progress)
+                raw_network=network
+                map_preview["route_source"]=network.provenance
+                for feature,route in zip(map_preview["features"],routes):
+                    feature["properties"]["way_count"]=len(set(route.way_ids))
             if bounds is None:
                 bounds = route_bounds
                 longest = max((route.length_m for route in routes), default=0.)
@@ -353,7 +358,15 @@ class MapBackend:
             visual(build_view.dem_layer(bounds,elevation,footprint))
         model, scene = build_scene(bounds, elevation, network=network, routes=routes, mode=mode,
                                    roads=roads, terrain=terrain, road_scope=road_scope, settings=settings,
-                                   name=name.strip(), progress=section(progress, 34, 73), extent=extent, coverage=coverage)
+                                   name=name.strip(), progress=section(progress, 34, 71), extent=extent, coverage=coverage,
+                                   width_network=raw_network)
+        if settings.scenery_assets == "auto" and self.ac_root is not None:
+            from ..ac_forest import apply_local_scenery
+            update(progress, 71, "正在读取本机赛道的路面与树木素材")
+            model, record = apply_local_scenery(model, scene, self.ac_root, settings, progress=section(progress, 71, 73))
+            scene["asset_sources"] = record
+        else:
+            scene["asset_sources"] = {"mode":"bundled","reason":"使用内置素材" if settings.scenery_assets == "bundled" else "未连接 AC 目录"}
         if visual and (settings.vegetation or settings.guardrails):
             visual(build_view.furniture_layer(bounds,model))
         update(progress, 73, "正在记录地图与高程来源")
@@ -413,7 +426,8 @@ class MapBackend:
                 attribution.append(credit)
             if ("openstreetmap" in credit.casefold() or "© osm" in credit.casefold()) and OSM_ATTRIBUTION not in attribution:
                 attribution.append(OSM_ATTRIBUTION)
-        metadata = {"scene": scene, "map": map_preview, "road_network": road_network, "osm": osm,
+        metadata = {"generator": {"name": "TrackWorm", "version": VERSION},
+                    "scene": scene, "map": map_preview, "road_network": road_network, "osm": osm,
                     "cartography": backdrop,
                     "selection": {"bounds": list(bounds.as_tuple()), "polygon": scene["polygon"],
                                   "drive_mode": scene["drive_mode"]},

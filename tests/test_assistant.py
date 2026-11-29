@@ -65,7 +65,7 @@ class AssistantTests(unittest.TestCase):
                     {"deepseek", "qwen", "openai", "gemini", "custom"} <= {p["id"] for p in providers}
                 )
                 skill = call("GET", "/api/ai/skill")
-                self.assertIn("name: track-workbench", skill["skill"])
+                self.assertIn("name: trackworm", skill["skill"])
                 self.assertTrue(skill["prompt"])
                 compiled = call(
                     "POST",

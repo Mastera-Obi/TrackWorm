@@ -9,6 +9,8 @@ import tempfile
 from .geometry import Settings, build_track
 from .route import GeoPoint, Route, load_height_tiles
 
+CLASSIC_FORMATS = ("trackworm", "track-workbench")
+
 
 @dataclass(frozen=True)
 class Project:
@@ -23,7 +25,7 @@ class Project:
 def save_project(project, destination):
     path = Path(destination)
     content = {
-        "format": "track-workbench",
+        "format": CLASSIC_FORMATS[0],
         "version": 1,
         "route": {
             "name": project.route.name,
@@ -54,7 +56,7 @@ def load_project(source):
     path = Path(source)
     with path.open(encoding="utf-8-sig") as stream:
         document = json.load(stream)
-    if not isinstance(document, dict) or document.get("format") != "track-workbench" or document.get("version") != 1:
+    if not isinstance(document, dict) or document.get("format") not in CLASSIC_FORMATS or document.get("version") != 1:
         raise ValueError("无法识别此项目文件。")
     try:
         record = document["route"]

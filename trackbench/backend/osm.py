@@ -33,7 +33,7 @@ DEFAULT_OVERPASS = "https://overpass-api.de/api/interpreter"
 MIRROR_OVERPASS = "https://maps.mail.ru/osm/tools/overpass/api/interpreter"
 ASIA_OVERPASS = "https://ovp.dresel.systems/api-as/interpreter"
 _PUBLIC_OVERPASS = {DEFAULT_OVERPASS, ASIA_OVERPASS, MIRROR_OVERPASS}
-USER_AGENT = f"TrackWorkbench/{VERSION} (local OpenStreetMap tools)"
+USER_AGENT = f"TrackWorm/{VERSION} (local OpenStreetMap tools)"
 MAX_OFFLINE_BYTES = 192 * 1024 * 1024
 MAX_OVERPASS_BYTES = 48 * 1024 * 1024
 MAX_SEARCH_BYTES = 1024 * 1024
@@ -94,6 +94,7 @@ class RoutePath:
     way_ids: tuple[str, ...]
     length_m: float
     provenance: dict | None = None
+    osm_node_ids: tuple[int, ...] = ()
 
 
 def _identifier(value) -> str:
@@ -948,8 +949,8 @@ def _shortest_path(graph, start: str, finish: str, nodes, restrictions, progress
 def _route_at_snaps(network, segments, start_snap, end_snap, progress=None) -> RoutePath:
     nodes = dict(network.nodes)
     splits = defaultdict(list)
-    a = _snap_name(start_snap, segments, nodes, splits, "@trackworkbench-start")
-    b = _snap_name(end_snap, segments, nodes, splits, "@trackworkbench-end")
+    a = _snap_name(start_snap, segments, nodes, splits, "@trackworm-start")
+    b = _snap_name(end_snap, segments, nodes, splits, "@trackworm-end")
     if a == b:
         raise _NoRoute("起点与终点吸附到同一道路位置。请拉开两点。")
     return _shortest_path(_graph(segments, splits, progress), a, b, nodes, network.restrictions, progress)

@@ -2,10 +2,15 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
+
+[assembly: AssemblyTitle("TrackWorm")]
+[assembly: AssemblyProduct("TrackWorm")]
+[assembly: AssemblyCompany("TrackWorm contributors")]
 
 internal sealed class StudioWindow : Form
 {
@@ -20,7 +25,7 @@ internal sealed class StudioWindow : Form
         startPage = uri;
         profileDirectory = profile;
         version = releaseVersion;
-        Text = "赛道工作台";
+        Text = "TrackWorm";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         BackColor = Color.White;
         StartPosition = FormStartPosition.CenterScreen;
@@ -46,7 +51,7 @@ internal sealed class StudioWindow : Form
             await web.EnsureCoreWebView2Async(environment);
             if (IsDisposed) return;
             var core = web.CoreWebView2;
-            core.Settings.UserAgent = core.Settings.UserAgent + " TrackWorkbench/" + version;
+            core.Settings.UserAgent = core.Settings.UserAgent + " TrackWorm/" + version;
             core.Settings.AreDefaultContextMenusEnabled = false;
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.IsZoomControlEnabled = false;

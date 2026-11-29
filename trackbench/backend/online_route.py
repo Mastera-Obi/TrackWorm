@@ -32,6 +32,7 @@ class _Drive:
     tags: tuple[tuple[str, str, str], ...]
     length: float
     details: dict
+    annotation: tuple[int, ...]
 
 
 def _coordinates(rows):
@@ -107,7 +108,17 @@ def _read_drive(payload, host, start, end, progress):
     if version := data.get("data_version"):
         details["data_version"] = version
     tags = tuple(tag_by_edge.get(edge, ("road", "", "")) for edge in zip(points, points[1:]))
-    return _Drive(points, tags, length, details)
+    aligned=()
+    if isinstance(annotation,list) and len(annotation)==len(points):
+        # OSRM can serialize large identifiers in decimal/exponent form and include phantom endpoints.
+        def node_id(value):
+            if type(value) is int and 0 < value < 2**63:
+                return value
+            if type(value) is float and value.is_integer() and 0 < value < 2**53:
+                return int(value)
+            return 0
+        aligned=tuple(node_id(n) for n in annotation)
+    return _Drive(points, tags, length, details, aligned)
 
 
 def _url(endpoint, start, end):
@@ -178,7 +189,8 @@ def plan_online(directions, cache_dir, endpoint=DEFAULT_OSRM, *, progress=None):
             end_edge = edge + 1
             while end_edge < len(drive.tags) and drive.tags[end_edge] == drive.tags[edge]:
                 end_edge += 1
-            tags = {"highway": high, "oneway": "yes"}
+            # A step follows this trip's travel direction. It cannot establish that the street is one-way.
+            tags = {"highway": high}
             if name:
                 tags["name"] = name
             if layer:
@@ -187,7 +199,7 @@ def plan_online(directions, cache_dir, endpoint=DEFAULT_OSRM, *, progress=None):
             ways.append(RoadWay(way, identifiers[edge:end_edge + 1], tags))
             way_ids.extend([way] * (end_edge - edge))
             edge = end_edge
-        routes.append(RoutePath(identifiers, drive.points, tuple(way_ids), drive.length, drive.details))
+        routes.append(RoutePath(identifiers, drive.points, tuple(way_ids), drive.length, drive.details, drive.annotation))
     host = routes[0].provenance["host"]
     notes = {"kind": "osrm-driving", "provider": host, "directions": [route.provenance for route in routes],
              "attribution": OSM_ATTRIBUTION, "attribution_url": "https://www.openstreetmap.org/copyright",

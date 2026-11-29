@@ -12,7 +12,7 @@ from shapely.geometry.polygon import orient
 from shapely.ops import linemerge, unary_union
 from shapely.prepared import prep
 
-from ..geometry import _finish_mesh
+from ..geometry import Mesh, _finish_mesh
 from .progress import checkpoint, update
 
 
@@ -20,6 +20,7 @@ class Parts:
     def __init__(self, name, material):
         self.name, self.material = name, material
         self.points, self.faces = [], []
+        self.uvs, self.normals = [], []
 
     def ring(self, vertices):
         start = len(self.points)
@@ -34,7 +35,9 @@ class Parts:
     def mesh(self, progress=None):
         if not self.faces:
             return None
-        uvs = [((x + z) * .22, y * .22) for x, y, z in self.points]
+        if self.normals:
+            return Mesh(self.name, self.material, tuple(self.points), tuple(self.faces), tuple(self.normals), tuple(self.uvs))
+        uvs = self.uvs or [((x + z) * .22, y * .22) for x, y, z in self.points]
         return _finish_mesh(self.name, self.material, self.points, self.faces, uvs, progress=progress)
 
 
@@ -81,6 +84,10 @@ SPECIES = {
     "low-scrub": ("低矮灌丛", "#9fab73", .95, 1.6, (.11, .48, .78, .79, .87)),
 }
 AUTO_MESHES = ("TREE_CANOPIES", "TREE_TRUNKS")
+# Five bowed photographic crown sheets, each with three paired columns.
+PHOTO_CROWN_BLOCK = (30, 40)
+LEAF_FAMILIES = {"broadleaf": 0, "birch": 1, "poplar": 1, "pine": 2, "umbrella": 0,
+                 "shrub": 3, "round-shrub": 3, "low-scrub": 3}
 MAX_FOREST_TREES = 4800
 SCATTER_ID_BASE = 1_000_000
 _MODES = ("balanced", "roadside", "uniform")
@@ -103,6 +110,44 @@ def scatter_address(ident):
     return (_MODES[mode], index) if 0 <= mode < len(_MODES) and index < MAX_FOREST_TREES else None
 
 
+def _photo_crown(crowns, x, y, z, species, h, r, phase, rng):
+    family = LEAF_FAMILIES[species]
+    base = SPECIES[species][4][0] * .76
+    for j in range(5):
+        center_sheet = j<3
+        angle = phase + j*pi/3 + (0 if center_sheet else pi/6)
+        sx, sz = cos(angle), sin(angle)
+        nx, nz = -sz, sx
+        width = r*rng.uniform(.88,1.)*(1 if center_sheet else .73)
+        bottom = y+h*max(.035, base+rng.uniform(-.035,.03))
+        top = y+h*(1 if j==0 else rng.uniform(.94,1.) if center_sheet else rng.uniform(.77,.89))
+        first=len(crowns.points)
+        for k in range(3):
+            lateral=(k-1)*width
+            for row in range(2):
+                # Bend the sheet both in plan and vertically, so it has a visible
+                # canopy even in a near-overhead view of a forest or hairpin.
+                # Join the photographed branch base to the physical trunk on every sheet.
+                # Upper outer clusters sit around the three central crossing crowns.
+                if k==1:
+                    normal_offset=row*r*(.08 if center_sheet else .38)
+                else:
+                    normal_offset=r*(-.10 if center_sheet else .04)+row*r*.15
+                px=x+sx*lateral+nx*normal_offset
+                pz=z+sz*lateral+nz*normal_offset
+                py=top if row else bottom
+                crowns.points.append((px,py,pz))
+                normal=(px-x, .48*r+row*.58*r, pz-z)
+                length=hypot(*normal)
+                crowns.normals.append(tuple(axis/length for axis in normal))
+                u=.006+.988*(k/2 if j%2 else 1-k/2)
+                v=.006 if row else .994
+                crowns.uvs.append(((family%2+u)/2, 1-(family//2+v)/2))
+        for i in (first, first+2):
+            for a,b,c in ((i,i+2,i+1),(i+1,i+2,i+3)):
+                crowns.faces.extend(((a,b,c),(a,c,b)))
+
+
 def add_tree(crowns, stems, x, y, z, species, scale, *, root_depth=.06):
     _, _, h, r, (base, waist, shoulder, lower_radius, upper_radius) = SPECIES[species]
     rng = random.Random(f"{species}/{x:.2f}/{z:.2f}")
@@ -122,6 +167,11 @@ def add_tree(crowns, stems, x, y, z, species, scale, *, root_depth=.06):
 
     trunk_radius = max(.04, h * .019)
     stems.connect(trunk(-root_depth, trunk_radius), trunk(h * waist, trunk_radius * .6))
+    if crowns.material == "leaf_cards":
+        if stems.material == "bark":
+            stems.uvs.extend([(u,v) for v in (0., h*waist/1.7) for u in (0.,.33,.66,1.)])
+        _photo_crown(crowns,x,y,z,species,h,r,phase,rng)
+        return
     low, mid, high = crown(base, lower_radius), crown(waist, 1), crown(shoulder, upper_radius)
     crowns.connect(low, mid)
     crowns.connect(mid, high)
@@ -304,7 +354,7 @@ def at_density(sites, density):
 
 
 def forest_meshes(sites, progress=None):
-    crowns, stems = Parts(AUTO_MESHES[0], "vegetation"), Parts(AUTO_MESHES[1], "bark")
+    crowns, stems = Parts(AUTO_MESHES[0], "leaf_cards"), Parts(AUTO_MESHES[1], "bark")
     for i, tree in enumerate(sites):
         if i % 128 == 0:
             update(progress, 60 + 30 * i / len(sites), f"正在生成林冠 {i:,}/{len(sites):,} 株")

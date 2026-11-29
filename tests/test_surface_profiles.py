@@ -96,7 +96,8 @@ class SurfaceTests(unittest.TestCase):
         paths = (RoutePath(ids, points, ("a",)*3, 310), RoutePath(ids[::-1], points[::-1], ("a",)*3, 310))
         model, scene = build_scene(REGION, HEIGHTS, network=road, routes=paths, mode="roundtrip",
                                    settings=SceneSettings(guardrails=True))
-        pavement, ground, rail = model.meshes
+        pavement, ground, rail = (next(m for m in model.meshes if m.material == key)
+                                  for key in ("road", "terrain", "rail"))
         heights = {y for _, y, _ in pavement.positions}
         self.assertEqual(len(heights), 1)
         y, = heights

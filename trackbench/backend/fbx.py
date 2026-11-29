@@ -13,7 +13,8 @@ import zlib
 from ..export import _staged_path
 from ..geometry import Mesh, TrackModel
 from ..kn5 import surface_png
-from ..materials import MATERIALS, is_road, shader_settings
+from ..ac_forest import render_meshes
+from ..local_materials import alpha_for, normal_for, shader_for, texture_png
 from .progress import checkpoint, update
 
 
@@ -163,39 +164,41 @@ def _geometry(mesh: Mesh, uid: _Id):
     ))
 
 
-def _material(material, uid):
-    color = tuple(channel / 255 for channel in MATERIALS[material][1])
-    _, lighting = shader_settings(material)
+def _material(material, uid, track=None):
+    _, lighting = shader_for(track,material)
     return _Node("Material", (uid, material + "\0\1Material", ""), (
         _leaf("Version", 102),
         _leaf("ShadingModel", "phong"),
         _leaf("MultiLayer", 0),
         _Node("Properties70", children=(
-            _property("DiffuseColor", "Color", "", "A", *color),
+            _property("DiffuseColor", "Color", "", "A", 1., 1., 1.),
             _property("DiffuseFactor", "double", "Number", "", 1.0),
             _property("SpecularColor", "Color", "", "A", 1., 1., 1.),
             _property("SpecularFactor", "double", "Number", "", lighting["ksSpecular"]),
             _property("Shininess", "double", "Number", "", lighting["ksSpecularEXP"]),
             _property("NormalMap", "Vector3D", "Vector", "A", 0., 0., 1.),
+            *([_property("TransparentColor","Color","","A",1.,1.,1.),
+               _property("TransparencyFactor","double","Number","",1.)] if alpha_for(track,material) else []),
         )),
     ))
 
 
-def _scene(meshes):
+def _scene(meshes,track=None):
     document_id = _Id(1)
     material_ids = {key: _Id(i) for i, key in enumerate(sorted({m.material for m in meshes}), 2)}
-    objects = [_material(key, uid) for key, uid in material_ids.items()]
+    objects = [_material(key, uid,track) for key, uid in material_ids.items()]
     connections = []
     layers = [(key,uid,"diffuse","DiffuseColor") for key,uid in material_ids.items()]
-    layers.extend((key,uid,"normal_gl","NormalMap") for key,uid in material_ids.items() if is_road(key))
+    layers.extend((key,uid,"normal_gl","NormalMap") for key,uid in material_ids.items() if normal_for(track,key))
+    layers.extend((key,uid,"transparency","TransparentColor") for key,uid in material_ids.items() if alpha_for(track,key))
     for i, (key, material_id, channel, property_name) in enumerate(layers):
         texture_id, video_id = _Id(50+i*2), _Id(51+i*2)
-        image_id = key if channel == "diffuse" else key + "_nm"
+        image_id = key + {"diffuse":"", "normal_gl":"_nm", "transparency":"_transparency"}[channel]
         name = image_id + ".png"
         objects.extend((
             _Node("Video", (video_id, image_id + "\0\1Video", "Clip"), (
                 _leaf("Type", "Clip"), _leaf("Filename", name), _leaf("RelativeFilename", name),
-                _leaf("Content", surface_png(key,channel)),
+                _leaf("Content", texture_png(track,key,channel)),
             )),
             _Node("Texture", (texture_id, image_id + "\0\1Texture", ""), (
                 _leaf("Type", "TextureVideoClip"), _leaf("Version", 202),
@@ -222,7 +225,7 @@ def _scene(meshes):
             _leaf("FBXHeaderVersion", 1003),
             _leaf("FBXVersion", VERSION),
             _leaf("EncryptionType", 0),
-            _leaf("Creator", "Track Workbench"),
+            _leaf("Creator", "TrackWorm"),
         )),
         _global_settings(),
         _Node("Documents", children=(
@@ -248,7 +251,7 @@ def _scene(meshes):
 
 def export_fbx(track: TrackModel, destination: Path, *, progress=None) -> dict:
     """Write metric Y-up FBX with one editable mesh per populated source mesh."""
-    meshes = tuple(mesh for mesh in track.meshes if mesh.triangles)
+    meshes = tuple(mesh for mesh in render_meshes(track,progress) if len(mesh.triangles))
     if not meshes:
         raise ValueError("FBX export requires at least one triangle")
     update(progress, 0, "正在准备 FBX 模型")
@@ -256,7 +259,7 @@ def export_fbx(track: TrackModel, destination: Path, *, progress=None) -> dict:
         with staged.open("wb") as file:
             file.write(MAGIC)
             file.write(struct.pack("<I", VERSION))
-            for node in _scene(meshes):
+            for node in _scene(meshes,track):
                 _write_node(file, node, progress)
             file.write(END_RECORD)
             file.write(FOOTER_START)

@@ -1,6 +1,6 @@
-# Track Workbench Windows distribution notices
+# TrackWorm Windows distribution notices
 
-Track Workbench's original code and examples use PolyForm Noncommercial 1.0.0.
+TrackWorm's original code and examples use PolyForm Noncommercial 1.0.0.
 Each runtime or tool below retains its own license. Full license texts are included
 in this directory. They are also packed inside the portable executable.
 
@@ -27,7 +27,7 @@ the linkage to debug user-modified LGPL libraries is permitted.
 
 To replace GEOS, build compatible x64 GEOS and GEOS C libraries with the
 wheel's C API version. Put `geos.dll` and `geos_c.dll` in a directory you
-control. Set `TRACKWORKBENCH_GEOS_DIR` to that directory before launching
-Track Workbench. The frozen application uses them from its per-run extraction
+control. Set `TRACKWORM_GEOS_DIR` to that directory before launching
+TrackWorm. The frozen application uses them from its per-run extraction
 directory. The same application works with the compatible modified libraries.
 See the build script if you want to rebuild a complete executable.

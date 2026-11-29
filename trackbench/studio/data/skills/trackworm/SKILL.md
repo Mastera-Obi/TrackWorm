@@ -1,11 +1,11 @@
 ---
-name: track-workbench
-description: Operate the local TrackWorkbench project through its loopback operation port. Use when a person asks to read selected project data, edit project notes or recipes, lay out vegetation, or build an Assetto Corsa track.
+name: trackworm
+description: Operate the local TrackWorm project through its loopback operation port. Use when a person asks to read selected project data, edit project notes or recipes, lay out vegetation, or build an Assetto Corsa track.
 ---
 
 # 本地赛道工程
 
-使用工作台进程显示的本机地址。桌面程序自动选端口。单独启动服务可运行 TrackWorkbench.exe --studio-server。所有写请求都使用 UTF-8 JSON。
+使用工作台进程显示的本机地址。桌面程序自动选端口。单独启动服务可运行 TrackWorm.exe --studio-server。所有写请求都使用 UTF-8 JSON。
 
 ## 读取上下文
 
@@ -25,6 +25,12 @@ description: Operate the local TrackWorkbench project through its loopback opera
 - scatter 的 density 为 0–100 的整数，distribution 可取 roadside、balanced、uniform。它使用已保存工程的三角网格重铺植被，适用于有地形的工程。
 
 道路与地表都在 recipe.settings 中。road_profile 可选 flat 水平或 smooth 平顺纵坡。road_material 可选 asphalt、asphalt_coarse、asphalt_patched、concrete、gravel，ground_material 可选 grass、earth、rock。vegetation、guardrails 为布尔值。vegetation_density 与 vegetation_distribution 使用重铺操作相同的单位和枚举。road_spacing、terrain_spacing、road_width 均以米计。formats 可含 project、ac、obj、fbx。更改用户点名的字段，并保留其余合法配方字段。
+
+使用 road_environment 选择 auto、urban、rural 或 mountain。road_markings 可选 auto 或 off。width_compensation 留空时使用预设补偿，填 1.00 到 1.60 时覆盖预设，只调整估算路宽。默认保留 OSM 标宽或完整的逐车道宽度合计。drive_width_min 留空自动选择，填 0 关闭下限，手动填正数会覆盖更窄的标宽。max_grade 按小数传递，用户要求 8% 时填 0.08，填 0 表示关闭限坡。smoothing 沿道路计米，side_blend 从路边向地形计米。已生成工程的 scene.road_widths 与 road_network.features[].properties 记录每段路的宽度来源、系数和最终宽度。
+
+已有工程的 width_source 为 neighbor_width 时，按 width_anchor_osm_way_ids 查原始参照。默认优先保留地图标宽，同一条路通过已标宽路段之间的缺口时按距离插值。宽度仅能估算的地方，应在回答中保留估算的性质。
+
+scenery_assets 取 auto 或 bundled。auto 从当前用户配置的 AC 赛道读取路面材质、立体树木。需要指定素材赛道时，先读取 GET /api/ac/asset-tracks，再把其中一个目录名填入 asset_track。选择 bundled 使用内置素材。生成后查看 scene.asset_sources 了解真正用到的赛道、路面与树木。生成的本地工程可保存使用的资源，素材权利沿用来源赛道许可。
 
 用户要求给当前工程靠路补种，并记录选择时，可以建议如下方案。
 
@@ -50,4 +56,4 @@ current["settings"] = options
 build(current)
 ~~~
 
-区域 mode=area 使用 bounds（南、西、北、东）或 polygon（有序的纬度、经度点）。只给边界即自由漫游。区域内给 start、end 和可选的 waypoints 会保留完整路网。单独 A/B 可用 route_mode=navigation 或 manual，自定义方式按顺序沿当地可通行道路连接途经点。settings.drive_width_min 是区域机动车道保底宽度，显式 road_width 优先。独立路线默认使用 terrain_coverage=auto，长度超过 corridor_threshold_km（默认 10）时按每侧 corridor_radius_m（100 至 200 米，默认 150）生成地形与植被。
+区域 mode=area 使用 bounds（南、西、北、东）或 polygon（有序的纬度、经度点）。只给边界即自由漫游。区域内给 start、end 和可选的 waypoints 会保留完整路网。单独 A/B 可用 route_mode=navigation 或 manual，自定义方式按顺序沿当地可通行道路连接途经点。settings.drive_width_min 是机动车道保底宽度，显式 road_width 优先。独立路线默认使用 terrain_coverage=auto，长度超过 corridor_threshold_km（默认 10）时按每侧 corridor_radius_m（100 至 200 米，默认 150）生成地形与植被。

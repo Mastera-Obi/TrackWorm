@@ -193,7 +193,8 @@ async function search(target) {
   }catch(error){if(seq===searchCounter)note(container,error.message);}
 }
 function settings() {
-  const values={...controls.read(),vegetation:checked('vegetation'),guardrails:state.mode!=='terrain' && checked('guardrails')};
+  const values={...controls.read(),scenery_assets:el('scenery-assets').value,vegetation:checked('vegetation'),guardrails:state.mode!=='terrain' && checked('guardrails')};
+  if(values.scenery_assets==='auto'&&el('asset-track').value)values.asset_track=el('asset-track').value;
   for(const [input,key] of [['road-width','road_width'],['road-spacing','road_spacing'],['terrain-spacing','terrain_spacing']]) {
     if(state.mode==='terrain'&&input.startsWith('road'))continue;
     if(!checked('include-terrain')&&input==='terrain-spacing')continue;
@@ -202,9 +203,18 @@ function settings() {
     if(field.value!=='')values[key]=Number(field.value);
   }
   if(state.mode!=='terrain'){
+    values.road_environment=el('road-environment').value;
+    values.road_markings=el('road-markings').value;
+    const factor=el('width-compensation');
+    if(factor.value!==''){
+      if(!factor.validity.valid || !Number.isFinite(factor.valueAsNumber)){el('advanced').open=true;factor.reportValidity();throw Error('路宽补偿系数须为 1.00–1.60。');}
+      values.width_compensation=factor.valueAsNumber;
+    }
     const width=el('drive-width-min');
-    if(!width.validity.valid||!Number.isFinite(width.valueAsNumber)){width.reportValidity();throw Error('请检查机动车道最小通行宽度。');}
-    values.drive_width_min=width.valueAsNumber;
+    if(width.value!==''){
+      if(!width.validity.valid||!Number.isFinite(width.valueAsNumber)){width.reportValidity();throw Error('请检查机动车道最小通行宽度。');}
+      values.drive_width_min=width.valueAsNumber;
+    }
   }
   if(state.mode==='route'&&checked('include-terrain')){
     values.terrain_coverage=el('terrain-coverage').value;
@@ -234,7 +244,7 @@ async function mapRequest(draft=false,saveEditing=false) {
     for(const key of ['max_grade','smoothing','side_blend','scene_padding','network_padding']){
       const input=el(key.replace('_','-'));if(input.value==='')continue;
       if(!input.validity.valid){el('advanced').open=true;throw new Error('请检查高级参数的取值。');}
-      (key.endsWith('padding')?value:value.settings)[key]=Number(input.value);
+      (key.endsWith('padding')?value:value.settings)[key]=key==='max_grade'?input.valueAsNumber/100:input.valueAsNumber;
     }
     drawing.capture(value,draft,saveEditing);
     if(state.mode==='route'&&!drawing.manual()) {
@@ -289,7 +299,13 @@ function reuseProject(project){
   el('include-paths').checked=r.road_scope==='all';
   el('vegetation').checked=!!r.settings?.vegetation;el('guardrails').checked=!!r.settings?.guardrails;
   el('road-width').value=r.settings?.road_width ?? '';controls.restore(r.settings);
-  for(const key of ['max_grade','smoothing','side_blend','scene_padding','network_padding'])el(key.replace('_','-')).value=(key.endsWith('padding')?r:r.settings)?.[key] ?? '';
+  for(const key of ['smoothing','side_blend','scene_padding','network_padding'])el(key.replace('_','-')).value=(key.endsWith('padding')?r:r.settings)?.[key] ?? '';
+  el('max-grade').value=Number.isFinite(r.settings?.max_grade)?Number((r.settings.max_grade*100).toFixed(6)):'';
+  el('road-environment').value=r.settings?.road_environment || 'auto';
+  el('road-markings').value=r.settings?.road_markings || 'auto';
+  el('scenery-assets').value=r.settings?.scenery_assets==='bundled'?'bundled':'auto';
+  selectAssetTrack(r.settings?.asset_track || '');
+  el('width-compensation').value=r.settings?.width_compensation ?? '';
   const formats=r.formats || project.files?.map(f=>f.format) || [];
   el('export-obj').checked=formats.includes('obj');el('export-fbx').checked=formats.includes('fbx');
   pointValue('a',r.route_mode!=='manual'&&Array.isArray(r.start)?{pos:r.start}:null);pointValue('b',r.route_mode!=='manual'&&Array.isArray(r.end)?{pos:r.end}:null);
@@ -474,7 +490,49 @@ function renderJob() {
   if(stats.vegetation_count>0)parts.push('植被 '+stats.vegetation_count.toLocaleString()+' 棵');
   if(stats.guardrail_length_m>0)parts.push('护栏 '+dist(stats.guardrail_length_m));
   el('scene-stats').textContent=parts.join('  ·  ');el('scene-stats').hidden=!parts.length;
+  const report=el('width-report'),widths=stats.road_widths;
+  report.hidden=!widths;
+  if(widths){
+    const sourceNames={osm_width:'OSM 标注宽度',osm_lane_widths:'OSM 逐车道标宽合计',osm_estimate:'OSM 估宽',neighbor_width:'相邻同路推算',lanes:'按车道数估算',road_class:'按路型估算',manual:'手动指定'};
+    const lines=Object.entries(widths.sources).map(([source,count])=>sourceNames[source]+' '+count+' 段');
+    if(widths.compensated_sections){
+      const factors=widths.factors.map(v=>Number(v.toFixed(3)));
+      const range=factors.length>1?'–'+factors.at(-1):'';
+      lines.push(widths.compensated_sections+' 段已加宽 ×'+factors[0]+range);
+    }
+    if(widths.minimum_applied_sections)lines.push(widths.minimum_applied_sections+' 段采用最小通行宽度');
+    if(stats.driving_width_range_m?.length===2)lines.unshift('成品路宽 '+stats.driving_width_range_m.map(m=>Number(m.toFixed(2))).join('–')+' 米');
+    report.textContent=lines.join(' · ');
+  }
+  renderAssetSources(stats);
   renderFiles(job);renderProfile(job);renderImages(job);
+}
+function renderAssetSources(stats) {
+  const box=el('scenery-report'),list=el('scenery-source-list'),summary=stats.asset_sources;
+  list.replaceChildren();box.hidden=true;
+  if(!summary)return;
+  const name=value=>typeof value==='string'&&!/[a-f\d]{32,}/i.test(value)?value:'';
+  function row(label,value) {
+    const term=document.createElement('dt'),detail=document.createElement('dd');
+    term.textContent=label;detail.textContent=value;list.append(term,detail);
+  }
+  function bundled(source) {
+    return source.reason&&source.reason!=='使用内置素材'?'内置素材（'+source.reason+'）':'内置可分发素材';
+  }
+  if(summary.mode==='bundled')row('素材包',bundled(summary));
+  else{
+    const road=summary.road||summary.roads,trees=summary.trees;
+    if(road&&stats.road_sections!==0){
+      const material=name(road.material)||name(road.node)||name(road.label);
+      row('路面',road.mode==='bundled'?bundled(road):[name(road.track||road.track_id),material].filter(Boolean).join(' · ')||'本机 AC 赛道');
+    }
+    if(trees){
+      const models=Array.isArray(trees.models)?trees.models.map(model=>name(model?.name)).filter(Boolean):[];
+      const examples=models.slice(0,2).join('、')+(models.length>2?' 等 '+models.length+' 种':'');
+      row('树木',trees.mode==='bundled'?bundled(trees):[name(trees.track||trees.track_id),examples||name(trees.label)].filter(Boolean).join(' · ')||'本机 AC 赛道');
+    }
+  }
+  box.hidden=!list.childElementCount;
 }
 async function importFile(file) {
   if(!file)return;
@@ -491,7 +549,44 @@ async function importFile(file) {
     }else throw new Error('服务未返回导入结果。');
   }catch(error){notify(error.message);}finally{el('import-btn').disabled=false;el('import-file').value='';}
 }
+function selectAssetTrack(value) {
+  const field=el('asset-track');
+  const previous=field.querySelector('option[data-saved]');
+  if(previous&&previous.value!==value)previous.remove();
+  if(value&&![...field.options].some(option=>option.value===value)){
+    const option=new Option(value+(field.dataset.indexed?'（本机未找到）':'（本机待确认）'),value);
+    option.dataset.saved='true';field.add(option);
+  }
+  field.value=value;
+}
+function setupAssetTrackChoices() {
+  const field=el('asset-track'),hint=el('asset-track-hint');
+  let requested=false,generation=0;
+  async function load() {
+    if(requested)return;
+    requested=true;
+    const current=generation;
+    try{
+      const {tracks}=await request('/api/ac/asset-tracks');
+      if(current!==generation)return;
+      const value=field.value;
+      field.replaceChildren(new Option('自动选择',''),...tracks.map(name=>new Option(name,name)));
+      field.dataset.indexed='true';
+      selectAssetTrack(value);
+      hint.hidden=tracks.length>0;
+      hint.textContent=hint.hidden?'':'未发现本机素材赛道，可在工程页配置 AC 游戏目录。';
+    }catch{
+      if(current!==generation)return;
+      requested=false;hint.hidden=false;hint.textContent='暂时无法读取本机赛道目录，仍可使用自动选择。';
+    }
+  }
+  const observer=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting))load();});
+  observer.observe(field);
+  field.addEventListener('focus',load);
+  el('ac-dialog').addEventListener('close',()=>{generation++;requested=false;if(field.getClientRects().length)load();});
+}
 function setupUI() {
+  setupAssetTrackChoices();
   controls=mapSettings();renderIcons();
   snapshots=snapshotCache({capture:()=>map()?.collectBasemap(),post,report:message=>{el('snapshot-status').textContent=message;}});
   drawing=drawingEditor({state,map,setTool,refreshMode:switchMode,planRoute,feedback,notify});
