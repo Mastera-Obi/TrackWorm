@@ -6,9 +6,9 @@ import json
 import math
 from pathlib import Path
 import random
-import sys
 from urllib.request import Request, urlopen
 
+import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageOps
 
 
@@ -132,19 +132,68 @@ def crown(family, sprigs):
     return output
 
 
+def prepare_surfaces(cache, dest):
+    manifest = Path(__file__).resolve().parents[1]/"trackbench"/"studio"/"data"/"surface-photo-sources.json"
+    cache.mkdir(parents=True, exist_ok=True)
+    # Only optical corrections to the captured pixels; all spatial structure and relief are from the source maps.
+    grading = {
+        "grass": ((.89, 1.18, .89), 1., 1.),
+        "asphalt": ((.98, .98, .98), 1.55, 2.15),
+        "asphalt-coarse": ((1.06, 1.08, 1.12), 1.28, 1.),
+        "asphalt-patched": ((.84, .85, .88), 1.12, 1.),
+        "concrete": ((.89, .98, 1.06), 1.06, 1.1),
+        "gravel": ((.96, 1.07, 1.12), 1.32, .90),
+    }
+    suffixes = {"Diffuse":"", "nor_gl":"-normal", "Displacement":"-height"}
+    for item in json.loads(manifest.read_text(encoding="utf8")):
+        name = item["basename"]
+        tint, contrast, normal_strength = grading[name]
+        for channel,source in item["maps"].items():
+            path = cache/source["file"]
+            if not path.exists():
+                with urlopen(Request(source["url"],headers={"User-Agent":"TrackWorm asset preparation"}),timeout=60) as response:
+                    path.write_bytes(response.read())
+            if hashlib.sha256(path.read_bytes()).hexdigest()!=source["sha256"]:
+                raise ValueError(f"Unexpected download contents for {path.name}")
+            with Image.open(path) as original:
+                mode = "L" if channel=="Displacement" else "RGB"
+                image = original.convert(mode).resize((512,512), Image.Resampling.LANCZOS)
+            if channel=="Diffuse":
+                rgb=np.asarray(image,dtype=np.float32)
+                mean=rgb.mean(axis=(0,1))
+                values=((rgb-mean)*contrast+mean)*tint
+                image=Image.fromarray(np.uint8(np.clip(values+.5,0,255)))
+            elif channel=="nor_gl":
+                v=np.asarray(image,dtype=np.float32)/127.5-1.
+                v[:,:,:2]*=normal_strength
+                v/=np.maximum(1.e-6,np.linalg.norm(v,axis=2,keepdims=True))
+                image=Image.fromarray(np.uint8(np.clip(128+127.5*v,0,255)))
+            target=dest/(name+suffixes[channel]+".webp")
+            if channel=="Displacement":
+                image.save(target,lossless=True,method=6)
+            elif channel=="nor_gl" and name=="asphalt":
+                image.save(target,lossless=True,method=6)
+            else:
+                image.save(target,quality=94,method=6)
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("cache",type=Path)
-    parser.add_argument("--surfaces",type=Path,help="Directory containing the downloads listed in sources.json")
+    parser.add_argument("cache",type=Path,nargs="?",help="CC0 branch and bark originals")
+    parser.add_argument("--surfaces",type=Path,help="Cache for the scanned ground surface originals")
     args=parser.parse_args()
+    if not(args.cache or args.surfaces): parser.error("provide a foliage cache or --surfaces")
     dest=Path(__file__).resolve().parents[1]/"trackbench"/"studio"/"web"/"surfaces"
     dest.mkdir(exist_ok=True)
+    if args.surfaces:
+        prepare_surfaces(args.surfaces,dest)
+    if not args.cache:
+        return
     sprigs=originals(args.cache)
     atlas=Image.new("RGBA",(2*SIDE,2*SIDE))
     for i in range(4):
         atlas.alpha_composite(crown(i,sprigs),(i%2*SIDE,i//2*SIDE))
     # Fill invisible texels with nearby leaf colour to avoid dark fringes on filtered edges.
-    import numpy as np
     pixels=np.array(atlas)
     mask=pixels[:,:,3] > 20
     rgb=pixels[:,:,:3]
@@ -162,42 +211,6 @@ def main():
     Image.fromarray(pixels).save(dest/"foliage.webp",quality=91,method=6,exact=True)
     bark=Image.open(args.cache/"pine_tree_01_bark_diff_1k.jpg").convert("RGB").resize((256,256),Image.Resampling.LANCZOS)
     bark.save(dest/"bark.webp",quality=85,method=6)
-    if args.surfaces:
-        manifest=Path(__file__).resolve().parents[1]/"trackbench"/"studio"/"data"/"surface-photo-sources.json"
-        args.surfaces.mkdir(parents=True,exist_ok=True)
-        for item in json.loads(manifest.read_text(encoding="utf-8-sig")):
-            basename="grass" if item["asset"]=="grass_ground" else "asphalt"
-            for channel,target in (("Diffuse",basename),("nor_gl",basename+"-normal")):
-                source=item["maps"][channel]
-                path=args.surfaces/source["file"]
-                if not path.exists():
-                    with urlopen(Request(source["url"],headers={"User-Agent":"TrackWorm asset preparation"}),timeout=60) as response:
-                        path.write_bytes(response.read())
-                if hashlib.sha256(path.read_bytes()).hexdigest()!=source["sha256"]:
-                    raise ValueError(path)
-                image=Image.open(path).convert("RGB").resize((512,512),Image.Resampling.LANCZOS)
-                values=np.asarray(image,dtype=np.float32)
-                if channel=="Diffuse":
-                    color_scale=(.89,1.18,.89) if basename=="grass" else (.79,.80,.82)
-                    values=np.clip(values*color_scale,0,255)
-                else:
-                    v=values/127.5-1
-                    v/=np.maximum(1.e-6,np.linalg.norm(v,axis=2,keepdims=True))
-                    values=127.5+127.5*v
-                Image.fromarray(np.uint8(np.clip(values+.5,0,255))).save(dest/(target+".webp"),quality=94,method=6)
-        sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-        from trackbench.surface_textures import _road_maps
-        grit, grit_normal, _ = _road_maps("road_coarse")
-        scan = np.asarray(Image.open(dest/"asphalt.webp").convert("RGB"),dtype=np.float32)
-        # Add exposed aggregate to the photographed base while retaining its larger-scale wear.
-        mixed = scan*1.03 + 4 + .53*(grit-grit.mean(axis=(0,1)))
-        Image.fromarray(np.uint8(np.clip(mixed+.5,0,255))).save(dest/"asphalt-coarse.webp",quality=94,method=6)
-        scanned_normal=np.asarray(Image.open(dest/"asphalt-normal.webp").convert("RGB"))/127.5-1.
-        detail=grit_normal.astype(np.float32)/127.5-1.
-        detail[:,:,1]*=-1.
-        scanned_normal[:,:,:2]+=detail[:,:,:2]*.48
-        scanned_normal/=np.maximum(1.e-6,np.linalg.norm(scanned_normal,axis=2,keepdims=True))
-        Image.fromarray(np.uint8(np.clip(128+127.5*scanned_normal,0,255))).save(dest/"asphalt-coarse-normal.webp",quality=94,method=6)
 
 
 if __name__=="__main__":

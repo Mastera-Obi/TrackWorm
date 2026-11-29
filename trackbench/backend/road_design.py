@@ -150,7 +150,7 @@ def _assumed_lanes(kind, environment, single):
     return 1 if single else 2
 
 
-def resolve_width(tags, settings, minimum=None, *, near_houses=False):
+def resolve_width(tags, settings, minimum=None, *, near_houses=False, neighbor_lanes=None):
     kind = tags.get("highway", "road")
     tagged = tagged_metres(tags.get("width:carriageway")) or tagged_metres(tags.get("width"))
     if kind not in MOTOR_CLASSES:
@@ -177,16 +177,25 @@ def resolve_width(tags, settings, minimum=None, *, near_houses=False):
         source = "osm_estimate"
         allowance = 0.  # Retain the contributor's estimate unless the user supplies a factor.
     else:
-        source = "lanes" if lanes else "road_class"
-        lanes = lanes or _assumed_lanes(kind, env, one_way(tags))
-        if env == "urban":
+        source = "lanes" if lanes else ("neighbor_lanes" if neighbor_lanes else "road_class")
+        observed_lanes = lanes or neighbor_lanes
+        lanes = observed_lanes or _assumed_lanes(kind, env, one_way(tags))
+        # Sparse route context often omits the residential streets around an arterial.
+        # Motorway class and an explicitly multilane main carriageway still support
+        # mixed-traffic lane dimensions, even with no neighbourhood classification.
+        single = one_way(tags)
+        multilane = observed_lanes is not None and observed_lanes >= (2 if single else 3)
+        major_carriageway = kind == "motorway" or (kind in MAJOR and (multilane or kind == "trunk" and single))
+        if env == "mountain":
+            lane_m, allowance = 3.0, .45
+        elif env == "urban" or major_carriageway:
             mixed = kind in MAJOR or kind == "tertiary" or tags.get("bus") in {"yes","designated"}
-            speed = re.fullmatch(r"(\d{1,3})(?:\s*km/h)?", str(tags.get("maxspeed", "")).lower())
-            fast = int(speed[1]) > 60 if speed else kind == "motorway"
+            # Posted speed is a proxy for design conditions, not a surveyed design speed.
+            speed = re.fullmatch(r"(\d{1,3})\s*(mph|km/h|kph)?", str(tags.get("maxspeed","")).strip().lower())
+            indicated_kmh = int(speed[1]) * (1.609344 if speed[2] == "mph" else 1) if speed else None
+            fast = kind == "motorway" if indicated_kmh is None else indicated_kmh > 60
             lane_m = (3.75 if fast else 3.5) if mixed else (3.5 if fast else 3.25)
             allowance = .65 if lanes == 1 else (1.0 if kind in MAJOR or kind == "tertiary" else 2.)
-        elif env == "mountain":
-            lane_m, allowance = 3.0, .45
         else:
             lane_m, allowance = 3.25, .5
         base = round(lanes * lane_m, 3)

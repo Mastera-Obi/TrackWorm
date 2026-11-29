@@ -185,16 +185,16 @@ dialog::backdrop {background:rgb(22 31 43 / 39%)}
 .workspace-dialog {width:min(476px,94vw)}
 .brand-hero {
   position:relative;overflow:hidden;min-height:112px;padding:23px 27px;display:flex;align-items:center;justify-content:space-between;
-  color:#19282f;background:#e3e9df url("./wutong-relief.webp") center 48%/cover;border-bottom:1px solid #bdc8bd;
+  color:#202630;background:#eef0f3 url("./wutong-relief.webp") center 48%/cover;border-bottom:1px solid var(--line);
 }
-.brand-hero::before {content:"";position:absolute;inset:0;background:linear-gradient(90deg,#edf1eae8,transparent 80%)}
+.brand-hero::before {content:"";position:absolute;inset:0;background:linear-gradient(90deg,#fffffff0,transparent 80%)}
 .hero-title,.hero-mark {position:relative}
 .hero-title strong {display:block;font-size:32px;line-height:1.15;letter-spacing:-.055em}
-.hero-title span {display:block;margin-top:6px;color:#46534f;font-size:12px;letter-spacing:.16em}
+.hero-title span {display:block;margin-top:6px;color:#46515f;font-size:12px;letter-spacing:.16em}
 .hero-mark {display:block;width:57px;height:66px;object-fit:contain;margin-right:8px}
 [data-theme=dark] .brand-hero {color:var(--copy);border-color:var(--line)}
-[data-theme=dark] .brand-hero::before {background:linear-gradient(100deg,#203035 12%,#293b40e8 44%,#56736f80 76%,#c3d1c620)}
-[data-theme=dark] .hero-title span {color:#c9dad5}
+[data-theme=dark] .brand-hero::before {background:linear-gradient(100deg,#20242b 12%,#2b3139e8 44%,#515d6b80 76%,#cbd0d620)}
+[data-theme=dark] .hero-title span {color:#d2d8df}
 .mode-body {padding:20px 23px 15px}
 .mode-title,.expert-head {justify-content:space-between}
 .mode-title h2,.expert-head h2 {margin:0;font-size:21px;color:var(--copy);letter-spacing:-.045em}

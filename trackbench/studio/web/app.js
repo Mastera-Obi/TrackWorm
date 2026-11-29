@@ -493,8 +493,8 @@ function renderJob() {
   const report=el('width-report'),widths=stats.road_widths;
   report.hidden=!widths;
   if(widths){
-    const sourceNames={osm_width:'OSM 标注宽度',osm_lane_widths:'OSM 逐车道标宽合计',osm_estimate:'OSM 估宽',neighbor_width:'相邻同路推算',lanes:'按车道数估算',road_class:'按路型估算',manual:'手动指定'};
-    const lines=Object.entries(widths.sources).map(([source,count])=>sourceNames[source]+' '+count+' 段');
+    const sourceNames={osm_width:'OSM 标注宽度',osm_lane_widths:'OSM 逐车道标宽合计',osm_estimate:'OSM 估宽',neighbor_width:'相邻同路推算',lanes:'按车道数估算',neighbor_lanes:'按同路相邻车道数估算',road_class:'按路型估算',manual:'手动指定'};
+    const lines=Object.entries(widths.sources).map(([source,count])=>(sourceNames[source]||source)+' '+count+' 段');
     if(widths.compensated_sections){
       const factors=widths.factors.map(v=>Number(v.toFixed(3)));
       const range=factors.length>1?'–'+factors.at(-1):'';
@@ -519,12 +519,16 @@ function renderAssetSources(stats) {
   function bundled(source) {
     return source.reason&&source.reason!=='使用内置素材'?'内置素材（'+source.reason+'）':'内置可分发素材';
   }
-  if(summary.mode==='bundled')row('素材包',bundled(summary));
+  const photoCredit=name(stats.surface_materials?.road?.source).split(/\s+—\s+|\s+https?:\/\//)[0];
+  if(summary.mode==='bundled'&&!summary.road&&!summary.roads){
+    row('素材包',bundled(summary));
+    if(photoCredit&&stats.road_sections)row('路面摄影',photoCredit);
+  }
   else{
     const road=summary.road||summary.roads,trees=summary.trees;
     if(road&&stats.road_sections!==0){
       const material=name(road.material)||name(road.node)||name(road.label);
-      row('路面',road.mode==='bundled'?bundled(road):[name(road.track||road.track_id),material].filter(Boolean).join(' · ')||'本机 AC 赛道');
+      row('路面',road.mode==='bundled'?[photoCredit,bundled(road)].filter(Boolean).join(' · '):[name(road.track||road.track_id),material].filter(Boolean).join(' · ')||'本机 AC 赛道');
     }
     if(trees){
       const models=Array.isArray(trees.models)?trees.models.map(model=>name(model?.name)).filter(Boolean):[];

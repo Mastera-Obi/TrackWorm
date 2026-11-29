@@ -121,3 +121,57 @@ class WidthTests(unittest.TestCase):
             if expected:
                 self.assertAlmostEqual(anchored[0].line.length,120,places=3)
                 self.assertFalse(pieces[-1].width_decision.anchors)
+
+    def test_motorway_and_marked_multilane_dimensions_in_sparse_navigation(self):
+        auto=SceneSettings()
+        main={"highway":"primary","oneway":"yes","lanes":"4","maxspeed":"60"}
+        self.assertEqual(resolve_width(main,auto).metres,15.)
+        self.assertEqual(resolve_width({**main,"lanes":"3"},auto).metres,11.5)
+        motorway={"highway":"motorway","oneway":"yes","lanes":"3"}
+        for speed in (None,"80","50 mph"):
+            tags={**motorway,"maxspeed":speed} if speed else motorway
+            self.assertEqual(resolve_width(tags,auto).metres,12.25)
+        self.assertEqual(resolve_width({**motorway,"maxspeed":"60"},auto).metres,11.5)
+        self.assertEqual(resolve_width({**main,"width":"12.3"},auto).metres,12.3)
+        self.assertEqual(resolve_width(main,SceneSettings(road_environment="mountain")).metres,12.45)
+        self.assertEqual(resolve_width({"highway":"secondary","lanes":"2"},auto).metres,7.)
+
+    def test_neighbouring_tagged_lane_counts_require_unambiguous_continuity(self):
+        from trackbench.backend.scene import RoadSection
+        from trackbench.backend.width_neighbors import NeighborWidths
+
+        frame=Bounds(39.99,9.99,40.01,10.01).frame()
+        xs=(-30,0,100,140,400)
+        nodes={str(x):frame.to_wgs84(x,0) for x in xs}
+        nodes["side"]=frame.to_wgs84(120,30)
+        tags={"name":"Coast Road","highway":"motorway","oneway":"yes"}
+        origin=RoadWay("gap",("0","100"),tags)
+        init=RoadSection("gap",LineString([(0,0),(100,0)]),8.5,0,True,resolve_width(tags,SceneSettings()))
+        west=RoadWay("west",("-30","0"),{**tags,"lanes":"3"})
+        east=RoadWay("east",("100","140"),{**tags,"lanes":"3"})
+        def infer(options,way,section,*context):
+            index=NeighborWidths(RoadNetwork(nodes,(way,*context),"fixture"),frame,options)
+            return list(index.sections(section,None))
+        options=SceneSettings()
+        inferred,=infer(options,origin,init,west,east)
+        self.assertEqual((inferred.width,inferred.width_decision.source,inferred.width_decision.lanes,
+                          inferred.width_decision.anchors),(12.25,"neighbor_lanes",3,("west","east")))
+        for change in ({"lanes":"4"},{"bridge":"yes"},{"tunnel":"yes"},{"layer":"1"},{"name":"Other road"}):
+            changed=RoadWay("east",east.nodes,{**east.tags,**change})
+            sections=infer(options,origin,init,changed,*((west,) if "lanes" in change else ()))
+            self.assertTrue(all(p.width_decision.source=="road_class" for p in sections))
+        fork=RoadWay("fork",("100","side"),east.tags)
+        for alternative in (fork,RoadWay("ramp",("100","side"),{**tags,"highway":"motorway_link"}),
+                            RoadWay("wrong_direction",("140","100"),east.tags)):
+            ways=(alternative,) if alternative.id=="wrong_direction" else (east,alternative)
+            rejected,=infer(options,origin,init,*ways)
+            self.assertEqual(rejected.width_decision.source,"road_class")
+        # A directly tagged width still takes precedence even if a neighbour has a lane count.
+        survey=RoadWay("east",east.nodes,{**east.tags,"width":"8.2"})
+        surveyed,=infer(options,origin,init,west,survey)
+        self.assertEqual((surveyed.width_decision.source,surveyed.width),("neighbor_width",8.2))
+        longway=RoadWay("gap",("0","400"),tags)
+        longsection=RoadSection("gap",LineString([(0,0),(400,0)]),8.5,0,True,init.width_decision)
+        near,far=infer(options,longway,longsection,west)
+        self.assertEqual((near.width_decision.source,far.width_decision.source),("neighbor_lanes","road_class"))
+        self.assertAlmostEqual(near.line.length,120.,places=3)

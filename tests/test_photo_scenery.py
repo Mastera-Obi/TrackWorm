@@ -85,7 +85,7 @@ class PhotoSceneryTests(unittest.TestCase):
         raw=kn5.getvalue()
         for key,channel in (("leaf_cards","diffuse"),("bark","diffuse"),("terrain","normal"),("road_coarse","normal")):
             self.assertIn(surface_dds(key,channel),raw)
-        self.assertIn("Asphalt 02",_attribution(self.model,{}))
+        self.assertIn("Tarred Gravel",_attribution(self.model,{}))
         self.assertIn("paramecij",_attribution(self.model,{}))
         with TemporaryDirectory() as temp:
             dest=Path(temp)

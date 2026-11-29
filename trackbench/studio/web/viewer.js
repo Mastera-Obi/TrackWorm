@@ -3,7 +3,7 @@ const HEADER_BYTES = 48;
 const BATCH_BYTES = 12;
 const MATERIAL_COUNT = 26;
 const MAGIC = [84, 87, 66, 86, 73, 69, 87];
-const PHOTO_MATERIALS = {0:'grass',1:'asphalt',5:'bark',10:'asphalt-coarse',13:'foliage'};
+const PHOTO_MATERIALS = {0:'grass',1:'asphalt',5:'bark',6:'concrete',7:'gravel',10:'asphalt-coarse',11:'asphalt-patched',13:'foliage'};
 const photoCache = new Map();
 function photograph(name) {
     if (!photoCache.has(name)) photoCache.set(name,new Promise((resolve,reject)=>{
@@ -263,7 +263,7 @@ function webglPainter(gl, scene, invalidate) {
         }
         const name=PHOTO_MATERIALS[batch.material];
         if(name)load(name);
-        if([0,1,10].includes(batch.material))load(name+'-normal');
+        if([0,1,6,7,10,11].includes(batch.material))load(name+'-normal');
     }
     return {
         kind: "webgl2",
@@ -323,7 +323,7 @@ function canvasPainter(canvas, scene, invalidate) {
     for(const batch of scene.batches){
         const local=scene.embedded[batch.material];
         const name=PHOTO_MATERIALS[batch.material];
-        if(!local && (!name || batch.material===13))continue;
+        if(!local && !name)continue;
         const ready=img=>{
             textures.set(batch.material,{pattern:ctx.createPattern(img,'repeat'),w:img.naturalWidth,h:img.naturalHeight});
             invalidate();
@@ -332,28 +332,24 @@ function canvasPainter(canvas, scene, invalidate) {
             const img=new Image();img.onload=()=>ready(img);img.src='data:image/png;base64,'+local.diffuse;
         }else photograph(name).then(ready).catch(()=>{});
     }
-    let foliage;
-    if(scene.batches.some(b=>b.material===13)) photograph('foliage').then(image=>{foliage=image;invalidate();}).catch(()=>{});
     const span = Math.max(1, scene.high[1] - scene.low[1]);
     for (const batch of scene.batches) {
         const count = batch.count / 3;
-        if(batch.material===13 && scene.stride===8){
+        const faceNumbers=[];
+        if(batch.material===13 && scene.stride===8 && count%40===0){
             const trees=Math.floor(count/40);
-            const step=Math.max(1,Math.ceil(trees/450));
+            const step=Math.max(1,Math.ceil(trees/190));
+            // The five fixed, bowed crown meshes have paired winding for AC.
+            // Canvas draws either winding. Draw each selected tree with its actual UVs.
             for(let t=0;t<trees;t+=step){
-                const first=batch.first+t*120;
-                const sample=scene.indices.subarray(first,first+120);
-                const points=Array.from(new Set(sample),i=>scene.vertices.subarray(i*8,i*8+8));
-                const lo=[0,1,2].map(j=>Math.min(...points.map(p=>p[j]))),hi=[0,1,2].map(j=>Math.max(...points.map(p=>p[j])));
-                const sx=Math.floor(points[0][6]*2),sy=Math.floor((1-points[0][7])*2);
-                const anchor=[(lo[0]+hi[0])/2,lo[1],(lo[2]+hi[2])/2];
-                faces.push({points:[anchor],sprite:[sx,sy,Math.max(hi[0]-lo[0],hi[2]-lo[2]),hi[1]-lo[1]],screen:new Float32Array(2),depth:0});
+                for(let f=0;f<40;f+=2)faceNumbers.push(t*40+f);
             }
-            continue;
+        }else{
+            const samples=Math.min(count,Math.floor(FALLBACK_FACE_LIMIT/scene.batches.length));
+            for(let i=0;i<samples;i++)faceNumbers.push(Math.floor(i*count/samples));
         }
-        const samples = Math.min(count, Math.floor(FALLBACK_FACE_LIMIT / scene.batches.length));
-        for (let i = 0; i < samples; i++) {
-            const offset = batch.first + 3 * Math.floor(i * count / samples);
+        for (const faceNumber of faceNumbers) {
+            const offset=batch.first+3*faceNumber;
             const vertexIndices = [0, 1, 2].map(j => scene.stride * scene.indices[offset + j]);
             const points = vertexIndices.map(vertex => scene.vertices.subarray(vertex, vertex + 3));
             const normal = scene.vertices.subarray(vertexIndices[0] + 3, vertexIndices[0] + 6);
@@ -399,12 +395,7 @@ function canvasPainter(canvas, scene, invalidate) {
             }
             visible.sort((left, right) => right.depth - left.depth);
             for (const face of visible) {
-                if(face.sprite){
-                    if(!foliage)continue;
-                    const [sx,sy,w,h]=face.sprite,scale=focal/face.depth,cell=foliage.width/2;
-                    ctx.drawImage(foliage,sx*cell,sy*cell,cell,cell,face.screen[0]-w*scale/2,face.screen[1]-h*scale,w*scale,h*scale);
-                    continue;
-                }
+                if(face.material===13 && !textures.has(face.material))continue;
                 ctx.beginPath();
                 ctx.moveTo(face.screen[0], face.screen[1]);
                 ctx.lineTo(face.screen[2], face.screen[3]);

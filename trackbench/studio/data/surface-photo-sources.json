@@ -1,8 +1,12 @@
 [
   {
     "asset": "grass_ground",
+    "name": "Grass Ground",
+    "material": "terrain",
+    "basename": "grass",
     "page": "https://polyhaven.com/a/grass_ground",
     "licence": "https://polyhaven.com/license",
+    "spdx": "CC0-1.0",
     "authors": {
       "Charlotte Baglioni": "All"
     },
@@ -15,26 +19,104 @@
         "file": "grass_ground-Diffuse.jpg",
         "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/grass_ground/grass_ground_diff_1k.jpg",
         "sha256": "a79cc5ed65af0f80261b39a383b64a8c5272c5144d724deb43dbc29f0e4cd19b",
-        "bytes": 876584
+        "bytes": 876584,
+        "provider_md5": "299047258586c762735b7284d3c662c3"
       },
       "nor_gl": {
         "file": "grass_ground-nor_gl.jpg",
         "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/grass_ground/grass_ground_nor_gl_1k.jpg",
         "sha256": "7000e2ccd479bb7b66dcdf4faef7b47554324566886314ca620cbf03e274e826",
-        "bytes": 1310516
+        "bytes": 1310516,
+        "provider_md5": "d518c5b2af6f2c0297bc807b351f511f"
+      }
+    }
+  },
+  {
+    "asset": "clean_asphalt",
+    "name": "Clean Asphalt",
+    "material": "road",
+    "basename": "asphalt",
+    "page": "https://polyhaven.com/a/clean_asphalt",
+    "licence": "https://polyhaven.com/license",
+    "spdx": "CC0-1.0",
+    "authors": {
+      "Dimitrios Savva": "All"
+    },
+    "dimensions": [
+      2099.9999046325684,
+      2099.9999046325684
+    ],
+    "maps": {
+      "Diffuse": {
+        "file": "clean_asphalt-Diffuse.jpg",
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/clean_asphalt/clean_asphalt_diff_1k.jpg",
+        "sha256": "ddf9224e9cfa3eb2998d9097e4cd34bd3630c85e0e6798e5a0a000415a684083",
+        "bytes": 697630,
+        "provider_md5": "7edccb95cbf72e63889baade8455f9e5"
       },
-      "nor_dx": {
-        "file": "grass_ground-nor_dx.jpg",
-        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/grass_ground/grass_ground_nor_dx_1k.jpg",
-        "sha256": "70dccebfcaf144b08a92d352cf4367a68a4c23cdb13c9d59aa4cc8d201227f28",
-        "bytes": 1310166
+      "nor_gl": {
+        "file": "clean_asphalt-nor_gl.jpg",
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/clean_asphalt/clean_asphalt_nor_gl_1k.jpg",
+        "sha256": "99cdf6b6f0b8a319d206e1d561bf2a5d9933d8d33e1d685f8e25388101d21310",
+        "bytes": 776360,
+        "provider_md5": "24dadd366637a722b59c19a672cbbcf6"
+      },
+      "Displacement": {
+        "file": "clean_asphalt-Displacement.jpg",
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/clean_asphalt/clean_asphalt_disp_1k.jpg",
+        "sha256": "72becb48961ae5d106b43614a6df7053492603fb860cf9e5dc47ac79017f80ab",
+        "bytes": 379692,
+        "provider_md5": "09a6a3885f7d4610ebd0a357fe47403e"
+      }
+    }
+  },
+  {
+    "asset": "tarred_gravel",
+    "name": "Tarred Gravel",
+    "material": "road_coarse",
+    "basename": "asphalt-coarse",
+    "page": "https://polyhaven.com/a/tarred_gravel",
+    "licence": "https://polyhaven.com/license",
+    "spdx": "CC0-1.0",
+    "authors": {
+      "Dimitrios Savva": "All"
+    },
+    "dimensions": [
+      2200.000047683716,
+      2200.000047683716
+    ],
+    "maps": {
+      "Diffuse": {
+        "file": "tarred_gravel-Diffuse.jpg",
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/tarred_gravel/tarred_gravel_diff_1k.jpg",
+        "sha256": "7b866b32d73f74f2e493f98828391587aed5b2cd24c47619ce7188b40079e627",
+        "bytes": 729189,
+        "provider_md5": "d7b12ce931d0d7b7ecafffbf0a2d0574"
+      },
+      "nor_gl": {
+        "file": "tarred_gravel-nor_gl.jpg",
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/tarred_gravel/tarred_gravel_nor_gl_1k.jpg",
+        "sha256": "7b88d5d9e36f9f5978ec94b7b0a5b9d419eb43093bb94b001ced8605914931e8",
+        "bytes": 991812,
+        "provider_md5": "4c2c48978cef51d2fd336f15391d1ead"
+      },
+      "Displacement": {
+        "file": "tarred_gravel-Displacement.jpg",
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/tarred_gravel/tarred_gravel_disp_1k.jpg",
+        "sha256": "c8bbb1378d8451b1faa2065965c5bf915fae53b44fa7aa69adffd101813bc8c0",
+        "bytes": 396279,
+        "provider_md5": "5389527c682417b4f5871befd1ee4ace"
       }
     }
   },
   {
     "asset": "asphalt_02",
+    "name": "Asphalt 02",
+    "material": "road_patched",
+    "basename": "asphalt-patched",
     "page": "https://polyhaven.com/a/asphalt_02",
     "licence": "https://polyhaven.com/license",
+    "spdx": "CC0-1.0",
     "authors": {
       "Rob Tuytel": "All"
     },
@@ -47,19 +129,101 @@
         "file": "asphalt_02-Diffuse.jpg",
         "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/asphalt_02/asphalt_02_diff_1k.jpg",
         "sha256": "1aa5ce99f58a625c71d48cfc3e68b65ca85ccb00f39e045c0a928608a0ea25ed",
-        "bytes": 731707
+        "bytes": 731707,
+        "provider_md5": "fa19772d4817754c3efab708c651f5a8"
       },
       "nor_gl": {
         "file": "asphalt_02-nor_gl.jpg",
         "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/asphalt_02/asphalt_02_nor_gl_1k.jpg",
         "sha256": "42a1c381b53204e83a982db2864479a30bc127bbdeebb1006f8ee51bff099df3",
-        "bytes": 1240122
+        "bytes": 1240122,
+        "provider_md5": "338da8de636ea36133170578cac82e8e"
       },
-      "nor_dx": {
-        "file": "asphalt_02-nor_dx.jpg",
-        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/asphalt_02/asphalt_02_nor_dx_1k.jpg",
-        "sha256": "789ceaee56f6e85b7e5837e8b0fd472ff3637ec7c72b1002b7b56eaf667d9b8c",
-        "bytes": 1259681
+      "Displacement": {
+        "file": "asphalt_02-Displacement.jpg",
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/asphalt_02/asphalt_02_disp_1k.jpg",
+        "sha256": "9e651a0fdb6f9749e9cd7a85b0f470b76c4b1a96837bd7ff30fb5f6bea92d3f1",
+        "bytes": 354943,
+        "provider_md5": "2699b93c9eacfcf2e10582bccf849287"
+      }
+    }
+  },
+  {
+    "asset": "concrete_floor_03",
+    "name": "Concrete Floor 03",
+    "material": "road_concrete",
+    "basename": "concrete",
+    "page": "https://polyhaven.com/a/concrete_floor_03",
+    "licence": "https://polyhaven.com/license",
+    "spdx": "CC0-1.0",
+    "authors": {
+      "Rob Tuytel": "processing",
+      "Matterfield": "photography"
+    },
+    "dimensions": [
+      2499.999761581421,
+      2499.999761581421
+    ],
+    "maps": {
+      "Diffuse": {
+        "file": "concrete_floor_03-Diffuse.jpg",
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/concrete_floor_03/concrete_floor_03_diff_1k.jpg",
+        "sha256": "6403524d194100d80e3040435b953ddf44e90069bd404cfb116204dec3c35df7",
+        "bytes": 1184196,
+        "provider_md5": "fcc1639eecf3b25e5e3ce6e4062d783e"
+      },
+      "nor_gl": {
+        "file": "concrete_floor_03-nor_gl.jpg",
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/concrete_floor_03/concrete_floor_03_nor_gl_1k.jpg",
+        "sha256": "f9f18d02c1e4e655aa321ddeaf2c696a87a9c4782fea7119c65310c510367f5a",
+        "bytes": 1105067,
+        "provider_md5": "fbe941aa20542e754384f7639fd170ed"
+      },
+      "Displacement": {
+        "file": "concrete_floor_03-Displacement.jpg",
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/concrete_floor_03/concrete_floor_03_disp_1k.jpg",
+        "sha256": "b1f2df57a6f0ebd54132ff7d011c2b5f42cbb62a85683a74f0a36796b1e19570",
+        "bytes": 622222,
+        "provider_md5": "1996139ee08de5f0fb292cfd59efcf8d"
+      }
+    }
+  },
+  {
+    "asset": "gravel_road",
+    "name": "Gravel Road",
+    "material": "road_gravel",
+    "basename": "gravel",
+    "page": "https://polyhaven.com/a/gravel_road",
+    "licence": "https://polyhaven.com/license",
+    "spdx": "CC0-1.0",
+    "authors": {
+      "Amal Kumar": "All"
+    },
+    "dimensions": [
+      2000,
+      2000
+    ],
+    "maps": {
+      "Diffuse": {
+        "file": "gravel_road-Diffuse.jpg",
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/gravel_road/gravel_road_diff_1k.jpg",
+        "sha256": "bccbb077a825bdd0eb6f607939578a6ee549822824278fb3a828f6eed3d05d45",
+        "bytes": 684038,
+        "provider_md5": "d259491a6cb5ca0e96d3941758f8bb47"
+      },
+      "nor_gl": {
+        "file": "gravel_road-nor_gl.jpg",
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/gravel_road/gravel_road_nor_gl_1k.jpg",
+        "sha256": "0920996cab9f2d62a2eb73a3589804527aa0273c4ca61b9f526ce4cba37edebc",
+        "bytes": 983723,
+        "provider_md5": "6be4a6d4c869c9714c0224619d587837"
+      },
+      "Displacement": {
+        "file": "gravel_road-Displacement.jpg",
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/gravel_road/gravel_road_disp_1k.jpg",
+        "sha256": "7a8ea90d5d19aba04385067bfb4fe16a4f79301dba227aa710fb48922c364068",
+        "bytes": 397749,
+        "provider_md5": "281849f8b5dff149e2da87925aa00fa6"
       }
     }
   }

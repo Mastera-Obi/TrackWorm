@@ -1,5 +1,8 @@
 """Original surface palette shared by the scene, physics and editable exports."""
 
+import json
+from pathlib import Path
+
 # Keep the historical mesh keys for asphalt and grass so geometry snapshots
 # written by previous releases retain their material identity.
 ROAD_MATERIALS = {"asphalt": "road", "asphalt_coarse": "road_coarse", "asphalt_patched": "road_patched",
@@ -55,23 +58,24 @@ def has_surface_normal(material):
     return is_road(material) or material == "terrain"
 
 
+_MANIFEST=Path(__file__).resolve().parent/"studio"/"data"/"surface-photo-sources.json"
+SURFACE_PHOTOS={entry["material"]:entry for entry in json.loads(_MANIFEST.read_text(encoding="utf8"))}
 PHOTO_CREDITS = {
     "leaf_cards": (
         "Leaf photography by paramecij (para), CC0 — https://opengameart.org/content/paramecijs-vegetation-base-texture-pack",
         "Pine Tree 01 twig imagery, Poly Haven, CC0 — https://polyhaven.com/a/pine_tree_01",
     ),
     "bark": ("Pine Tree 01 bark, Poly Haven, CC0 — https://polyhaven.com/a/pine_tree_01",),
-    "terrain": ("Grass Ground by Charlotte Baglioni / Poly Haven, CC0 — https://polyhaven.com/a/grass_ground",),
-    "road": ("Asphalt 02 by Rob Tuytel / Poly Haven, CC0 — https://polyhaven.com/a/asphalt_02",),
-    "road_coarse": ("Asphalt 02 by Rob Tuytel / Poly Haven, CC0, combined with TrackWorm aggregate detail — https://polyhaven.com/a/asphalt_02",),
+    **{key:(f'{entry["name"]} by {", ".join(entry["authors"])} / Poly Haven, CC0 — {entry["page"]}',)
+       for key,entry in SURFACE_PHOTOS.items()},
 }
 
 
 _PRESETS = {
     "asphalt": ("细粒沥青", "深灰色干燥路面，骨料细密。"),
     "asphalt_coarse": ("粗粒沥青", "裸露的浅色骨料和磨旧的灰褐色结合料。"),
-    "asphalt_patched": ("修补沥青", "新铺的深色补面、细接缝和旧路面。"),
-    "concrete": ("拉毛混凝土", "浅灰色水泥、横向拉毛和伸缩缝。"),
+    "asphalt_patched": ("修补沥青", "磨损的沥青路面，可以看见深色焦油状接缝。"),
+    "concrete": ("混凝土", "户外混凝土路面的浅灰颗粒、细小擦痕和磨损。"),
     "gravel": ("碎石路", "暖褐色碎石、石间阴影和粗糙表面。"),
     "grass": ("草地", "绿色草皮和混合草色。"),
     "earth": ("泥地", "土褐色地表和深浅斑块。"),

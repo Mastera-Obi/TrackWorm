@@ -11,112 +11,21 @@ import zlib
 import numpy as np
 from PIL import Image
 
-from .materials import GROUND_MATERIALS, MATERIALS, ROAD_MATERIALS, has_surface_normal, is_road, shader_settings
+from .materials import GROUND_MATERIALS, MATERIALS, ROAD_MATERIALS, SURFACE_PHOTOS, has_surface_normal, is_road, shader_settings
 
 
 _PHOTOS=Path(__file__).resolve().parent/"studio"/"web"/"surfaces"
-_PHOTO_MAPS={"leaf_cards":"foliage","terrain":"grass","road":"asphalt","road_coarse":"asphalt-coarse","bark":"bark"}
+_PHOTO_MAPS={"leaf_cards":"foliage", "bark":"bark", **{key:source["basename"] for key,source in SURFACE_PHOTOS.items()}}
 
 
-@lru_cache(maxsize=8)
+@lru_cache(maxsize=20)
 def _photo(name, mode):
     with Image.open(_PHOTOS / (name+".webp")) as image:
         return np.asarray(image.convert(mode))
 
 
-_SIZE = 512
-_SEEDS = {"road": 37061, "road_coarse": 71291, "road_patched": 22123,
-          "road_concrete": 95317, "road_gravel": 59377}
-
-
-def _field(rng, x, y, cells):
-    """Smooth, exactly periodic value noise in texture-space coordinates."""
-    grid = rng.uniform(-1., 1., (cells, cells)).astype(np.float32)
-    px, py = x * cells, y * cells
-    ix, iy = np.floor(px).astype(int), np.floor(py).astype(int)
-    fx, fy = px - ix, py - iy
-    fx, fy = fx*fx*(3.-2.*fx), fy*fy*(3.-2.*fy)
-    a = grid[iy % cells, ix % cells] * (1.-fx) + grid[iy % cells, (ix+1) % cells] * fx
-    b = grid[(iy+1) % cells, ix % cells] * (1.-fx) + grid[(iy+1) % cells, (ix+1) % cells] * fx
-    return a * (1.-fy) + b * fy
-
-
-def _aggregate(rng, x, y, cells):
-    """Chipped mineral inclusions with varied orientation, facets, size and pigment."""
-    offset_x, offset_y = rng.uniform(.12, .88, (2, cells, cells)).astype(np.float32)
-    radius = rng.uniform(.20, .57, (cells, cells)).astype(np.float32)
-    aspect = rng.uniform(.72, 1.35, (cells, cells)).astype(np.float32)
-    rotation = rng.uniform(0.,np.pi,(cells,cells)).astype(np.float32)
-    cosine,sine = np.cos(rotation),np.sin(rotation)
-    chamfer = rng.uniform(.35,.83,(cells,cells)).astype(np.float32)
-    stone_color = rng.uniform(-.70, 1.18, (cells, cells)).astype(np.float32)
-    stone_warmth = rng.uniform(-1., 1., (cells, cells)).astype(np.float32)
-    px, py = x*cells, y*cells
-    ix, iy = px.astype(int), py.astype(int)
-    cover = np.zeros_like(x)
-    color, warmth = cover.copy(), cover.copy()
-    for dy in (-1,0,1):
-        for dx in (-1,0,1):
-            address = ((iy+dy) % cells, (ix+dx) % cells)
-            u,v = px-ix-dx-offset_x[address], py-iy-dy-offset_y[address]
-            sx = (cosine[address]*u+sine[address]*v) * aspect[address]
-            sy = (-sine[address]*u+cosine[address]*v) / aspect[address]
-            sides = np.maximum(np.abs(sx)+.22*np.abs(sy), np.abs(sy)+.18*np.abs(sx))
-            cut = np.abs(.73*sx+chamfer[address]*sy)
-            dist = np.maximum(sides,cut) / radius[address]
-            # The narrow outer skirt represents the transition to the binder.
-            mask = np.clip((1.03-dist)*3.3, 0., 1.) * (1.-.22*np.minimum(dist,1.))
-            choose = mask > cover
-            color = np.where(choose, mask * (stone_color[address]+.22*sx-.19*sy), color)
-            warmth = np.where(choose, mask * stone_warmth[address], warmth)
-            cover = np.maximum(cover, mask)
-    return cover, color, warmth
-
-
 def _rgb8(values):
     return np.clip(np.rint(values), 0., 255.).astype(np.uint8)
-
-
-@lru_cache(maxsize=len(_SEEDS))
-def _road_maps(key):
-    rng = np.random.default_rng(_SEEDS[key])
-    axis = (np.arange(_SIZE, dtype=np.float32) + .5) / _SIZE
-    x, y = np.meshgrid(axis, axis)
-    macro = _field(rng,x,y,4) * .76 + _field(rng,x,y,11) * .24
-    binder = _field(rng,x,y,38)
-    # About 8 mm per pixel on the map generator's 4 m planar UVs.
-    cells = {"road":145, "road_coarse":95, "road_patched":124, "road_concrete":138, "road_gravel":56}[key]
-    cover, pigment, warmth = _aggregate(rng,x,y,cells)
-    fine = rng.normal(0., 1., x.shape)
-    if key == "road_patched":
-        field = _field(rng, x + .016*binder, y + .014*macro, 3)
-        patch = np.clip((field-.05)*20., 0., 1.)
-        seam = np.exp(-np.square((field-.07)/.018))
-        grain = (19.-8.*patch)*pigment + (3.4-1.4*patch)*fine
-        tone = 7.*macro + 5.*binder + grain - 16.*patch - 11.*seam
-        relief = (1.-.34*patch)*(.33*cover + .07*fine) - .16*seam
-    elif key == "road_concrete":
-        brush = np.sin(2.*np.pi*y*93. + .6*binder + 2.*macro)
-        seam = np.exp(-np.square(np.sin(np.pi * (x + .003*macro)) / .012))
-        tone = 8.*macro + 3.*binder + 12.*pigment + 2.*fine + 2.*brush - 26.*seam
-        relief = .21*cover + .04*fine + .13*brush - .47*seam
-    elif key == "road_gravel":
-        tone = 10.*macro + 6.*binder + 49.*pigment + 16.*(cover-.30) + 3.*fine
-        relief = .92*cover + .12*binder + .065*fine
-    else:
-        coarse = key == "road_coarse"
-        tone = (11. if coarse else 7.)*macro + 5.*binder + (43. if coarse else 26.)*pigment
-        tone += (7. if coarse else 3.5)*(cover-.30) + (3.4 if coarse else 2.6)*fine
-        relief = (.52 if coarse else .30)*cover + .08*binder + (.070 if coarse else .043)*fine
-    warmth = warmth * (6. if key == "road_gravel" else 2.5)
-    base = MATERIALS[key][1]
-    diffuse = _rgb8(np.stack((base[0]+tone+warmth, base[1]+tone+.12*warmth, base[2]+tone-warmth), axis=-1))
-    # RGB tangent-space normal. Periodic derivatives keep the UV seam continuous.
-    dx = (np.roll(relief,1,axis=1) - np.roll(relief,-1,axis=1)) * .72
-    dy = (np.roll(relief,1,axis=0) - np.roll(relief,-1,axis=0)) * .72
-    normal = np.stack((dx,dy,np.ones_like(dx)),axis=-1)
-    normal /= np.linalg.norm(normal,axis=-1,keepdims=True)
-    return diffuse, _rgb8(127.5 + 127.5*normal), _rgb8(70.+135.*relief)
 
 
 @lru_cache(maxsize=8)
@@ -157,28 +66,17 @@ def _rgb_map(key, channel):
         if key=="leaf_cards" and channel in ("opacity","transparency"):
             alpha=_photo(name,"RGBA")[:,:,3]
             return np.repeat((alpha if channel=="opacity" else 255-alpha)[:,:,None],3,axis=2)
-        if key in ("terrain","road","road_coarse") and channel in ("normal","normal_gl"):
-            normal = _photo(name+"-normal","RGB")
-            if channel=="normal_gl":
+        if has_surface_normal(key) and channel in ("normal", "normal_gl"):
+            normal = _photo(name+"-normal", "RGB")
+            if channel == "normal_gl":
                 return normal
-            normal=normal.copy()
-            normal[:,:,1]=255-normal[:,:,1]
+            normal = normal.copy()
+            normal[:,:,1] = 255-normal[:,:,1]
             return normal
-        if key=="road" and channel=="height":
-            gray=np.asarray(Image.fromarray(_photo(name,"RGB")).convert("L"))
-            return np.repeat(gray[:,:,None],3,axis=2)
-    if channel == "diffuse":
-        return _road_maps(key)[0] if is_road(key) else _other_map(key)
-    if is_road(key):
-        if channel == "normal":
-            return _road_maps(key)[1]
-        if channel == "normal_gl":
-            # Editable FBX/OBJ UVs use upward V; KN5 serializes a downward V.
-            rgb = _road_maps(key)[1].copy()
-            rgb[:,:,1] = 255-rgb[:,:,1]
-            return rgb
-        if channel == "height":
-            return np.repeat(_road_maps(key)[2][:,:,None],3,axis=2)
+        if is_road(key) and channel == "height":
+            return np.repeat(_photo(name+"-height","L")[:,:,None],3,axis=2)
+    elif channel == "diffuse":
+        return _other_map(key)
     raise KeyError((key,channel))
 
 
