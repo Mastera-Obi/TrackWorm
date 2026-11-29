@@ -184,6 +184,18 @@ class MapBackend:
     def build(self, mode, output_dir, *, name="OSM Road Scene", track_id=None, bounds=None,
               start=None, end=None, start_match=None, end_match=None, scene_padding=100, network_padding=700,
               terrain=True, road_scope="motor", settings=None, formats=FORMATS):
+        _, report = self.build_with_model(
+            mode, output_dir, name=name, track_id=track_id, bounds=bounds, start=start, end=end,
+            start_match=start_match, end_match=end_match, scene_padding=scene_padding,
+            network_padding=network_padding, terrain=terrain, road_scope=road_scope,
+            settings=settings, formats=formats,
+        )
+        return report
+
+    def build_with_model(self, mode, output_dir, *, name="OSM Road Scene", track_id=None, bounds=None,
+                         start=None, end=None, start_match=None, end_match=None, scene_padding=100,
+                         network_padding=700, terrain=True, road_scope="motor", settings=None, formats=FORMATS):
+        """Return the exported model and the usual build report for live previews."""
         if mode not in MODES:
             raise ValueError("建模模式须为 route、roundtrip、area 或 terrain。")
         if not isinstance(name, str) or not name.strip() or len(name) > 160:
@@ -226,8 +238,8 @@ class MapBackend:
         if layouts:
             metadata["drive_layouts"] = layouts
         result = export_products(model, output_dir, metadata, track_id=track_id, formats=formats)
-        return {"scene": scene, "map": map_preview, "inputs": {"osm": osm, "elevation": elevation.provenance},
-                "outputs": result}
+        return model, {"scene": scene, "map": map_preview,
+                       "inputs": {"osm": osm, "elevation": elevation.provenance}, "outputs": result}
 
 
 def convert(project, output_dir, track_id=None, formats=FORMATS):

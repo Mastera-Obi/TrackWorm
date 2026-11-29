@@ -21,6 +21,8 @@
 
 打开「导入文件」可导入自己的 GPX、KML、GeoJSON、CSV、旧工程或 `.twproj`。局部 OSM 和 HGT 可用于本次地图会话。独立高程文件名保留标准经纬度名称，例如 `N22E114.hgt`。服务高级设置支持通过 `TRACKBENCH_TILE_URL`、`TRACKBENCH_PHOTON`、`TRACKBENCH_OVERPASS` 指定兼容服务；前两项填 `off` 可分别关闭外部底图和地点查询。对交互界面开发可用 `python launch.py --studio-server` 并打开终端显示的本机网址。
 
+导入的临时副本随会话回收，原文件和「文档」中的生成工程由用户管理。窗口关闭时，已开始的构建会完成当前任务再退出。
+
 ## Windows 快速试跑
 
 需要 Python 3.12 或更新版本。双击 `run-core.cmd`，首次安装开源几何依赖，随后用自带的合成 OSM 和 HGT 样例生成 `demo-build`。样例包含一条单行去程和另一条返程。生成后可以查看 `.twproj`、AC 赛道 ZIP、OBJ、FBX 与来源记录。

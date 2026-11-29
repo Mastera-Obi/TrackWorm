@@ -14,8 +14,8 @@ import shutil
 import socket
 import subprocess
 import sys
-from tempfile import mkdtemp
-from threading import BoundedSemaphore, Lock
+from tempfile import TemporaryDirectory, mkdtemp
+from threading import BoundedSemaphore, Event, Lock
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from ..backend.pipeline import MODES, area_bounds, coordinates
@@ -184,10 +184,29 @@ class _Studio:
     def __init__(self, cache, output):
         cache.mkdir(parents=True, exist_ok=True)
         self.sources = Sources(cache)
-        self.jobs = Jobs(output)
-        self.upload_dir = cache / "studio-imports"
+        self._upload_workspace = TemporaryDirectory(prefix="trackbench-studio-imports-")
+        try:
+            self.upload_dir = Path(self._upload_workspace.name).resolve()
+            self.jobs = Jobs(output)
+        except BaseException:
+            self._upload_workspace.cleanup()
+            raise
         self.uploads = BoundedSemaphore(1)
+        self.closing = Event()
         self.route_preview = Lock()
+
+    def close(self):
+        self.closing.set()
+        self.jobs.close()
+        with self.uploads:
+            self._upload_workspace.cleanup()
+
+    def release_upload(self, path):
+        try:
+            path.unlink(missing_ok=True)
+            path.parent.rmdir()
+        except OSError:
+            _log.debug("Upload remains in this instance's temporary directory", exc_info=True)
 
     def route(self, request):
         _fields(request, ("start", "end", "roundtrip"), ("start", "end"))
@@ -230,10 +249,10 @@ class _Studio:
 
         def run(directory, stage):
             stage("正在读取路网与高程并生成工程")
-            result = backend.build(mode, directory, name=name, bounds=bounds, terrain=terrain,
-                                   start=request.get("start"), end=request.get("end"),
-                                   road_scope=scope, settings=settings)
-            model, _ = load_project(result["outputs"]["project"]["path"])
+            model, result = backend.build_with_model(
+                mode, directory, name=name, bounds=bounds, terrain=terrain,
+                start=request.get("start"), end=request.get("end"), road_scope=scope, settings=settings,
+            )
             return _job_result(model, result["scene"], result["outputs"], directory, stage)
 
         job = self.jobs.submit(name, run)
@@ -241,14 +260,19 @@ class _Studio:
 
     def import_file(self, path, name, suffix):
         if suffix in (".osm", ".osm.json"):
-            return {"config": self.sources.import_roads(path, name)}
+            config = self.sources.import_roads(path, name)
+            self.release_upload(path)
+            return {"config": config}
         if suffix == ".hgt":
             return {"config": self.sources.import_height_tile(path)}
 
         height_uploads = self.sources.height_uploads()
 
         def run(directory, stage):
-            model, metadata = _import_model(path, name, height_uploads, stage)
+            try:
+                model, metadata = _import_model(path, name, height_uploads, stage)
+            finally:
+                self.release_upload(path)
             stage("正在导出工程文件")
             exports = export_products(model, directory, metadata)
             inherited = metadata.get("scene")
@@ -368,7 +392,8 @@ class _Handler(BaseHTTPRequestHandler):
         if not studio.uploads.acquire(blocking=False):
             raise RequestError(429, "另一项导入正在处理，请稍后重试。")
         try:
-            studio.upload_dir.mkdir(parents=True, exist_ok=True)
+            if studio.closing.is_set():
+                raise RequestError(503, "工作台正在关闭。")
             directory = Path(mkdtemp(prefix="import-", dir=studio.upload_dir))
             path = directory / (name.upper()[:-4] + ".hgt" if suffix == ".hgt" else "source" + suffix)
             try:
@@ -381,8 +406,7 @@ class _Handler(BaseHTTPRequestHandler):
                         remaining -= len(block)
                 return studio.import_file(path, name, suffix)
             except Exception:
-                path.unlink(missing_ok=True)
-                directory.rmdir()
+                studio.release_upload(path)
                 raise
         finally:
             studio.uploads.release()
@@ -485,10 +509,10 @@ class _Handler(BaseHTTPRequestHandler):
 class _StudioServer(ThreadingHTTPServer):
     def server_close(self):
         try:
-            if hasattr(self, "studio"):
-                self.studio.jobs.close()
-        finally:
             super().server_close()
+        finally:
+            if hasattr(self, "studio"):
+                self.studio.close()
 
 
 class _StudioServerV6(_StudioServer):

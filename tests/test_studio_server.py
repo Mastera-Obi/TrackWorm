@@ -9,10 +9,10 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import quote
 
-from trackbench.backend.products import load_project
+from trackbench.backend.products import export_products, load_project
 from trackbench.studio.jobs import JobResult, MAX_ACTIVE_JOBS
 from trackbench.studio.photon import Photon
-from trackbench.studio.preview import MAGIC
+from trackbench.studio.preview import MAGIC, write_preview
 from trackbench.studio.server import make_studio
 
 
@@ -45,7 +45,6 @@ class StudioServerTests(unittest.TestCase):
         self.server.shutdown()
         self.thread.join()
         self.server.server_close()
-        self.server.studio.jobs._worker.join(timeout=10)
 
     def request(self, method, path, body=None, headers=None):
         values = dict(headers or {})
@@ -137,15 +136,22 @@ class StudioServerTests(unittest.TestCase):
         config = self.upload("试验路.osm", OSM.encode("utf-8"), status=200)["config"]
         self.assertTrue(config["source_bounds"])
         self.assertIn("试验路.osm", config["source_label"])
+        self.assertEqual(list(self.server.studio.upload_dir.iterdir()), [])
         overlay = self.api("GET", "/api/map-overlay")
         self.assertEqual(overlay["features"][0]["properties"]["name"], "试验路")
         results = self.api("POST", "/api/search", {"query": "试验入口"})["places"]
         self.assertEqual(results[0]["name"], "试验入口")
-        ready = self.completed(self.api("POST", "/api/jobs", {
+        value = {
             "mode": "route", "terrain": False, "name": "上传路网",
             "start": [22.5651, 114.1791], "end": [22.5657, 114.1799],
             "settings": {"road_width": 6, "road_spacing": 2, "guardrails": True, "vegetation": False},
-        }, status=202))
+        }
+        with (patch("trackbench.studio.server.load_project") as reopen,
+              patch("trackbench.backend.pipeline.export_products", wraps=export_products) as export,
+              patch("trackbench.studio.server.write_preview", wraps=write_preview) as preview):
+            ready = self.completed(self.api("POST", "/api/jobs", value, status=202))
+            reopen.assert_not_called()
+            self.assertIs(export.call_args.args[0], preview.call_args.args[0])
         self.assertIn("ac", {file["format"] for file in ready["files"]})
         self.assertGreater(ready["scene"]["guardrail_length_m"], 0)
         self.assertEqual(ready["profile_reference"], "absolute")
@@ -166,6 +172,7 @@ class StudioServerTests(unittest.TestCase):
         from_project = self.completed(self.upload(project["name"], original_bytes))
         self.assertEqual(from_project["profile"], from_gps["profile"])
         self.assertEqual(original.read_bytes(), original_bytes)
+        self.assertEqual(list(self.server.studio.upload_dir.iterdir()), [])
 
         external = self.root / "N22E114.hgt"
         external.write_bytes(struct.pack(">h", 500) * (1201 ** 2))
@@ -211,6 +218,67 @@ class StudioServerTests(unittest.TestCase):
             self.assertEqual(self.api("GET", "/api/jobs/" + active["id"])["status"], "running")
         finally:
             release.set()
+
+    def test_shutdown_waits_for_active_job_and_cleans_only_its_uploads(self):
+        cache = self.root / "cache"
+        other = make_studio(cache, self.root / "other-outputs")
+        self.addCleanup(other.server_close)
+        neighbor = other.studio.upload_dir / "other.bin"
+        neighbor.write_bytes(b"another session")
+        shared = cache / "shared.dat"
+        shared.write_bytes(b"persistent cache")
+        payload = struct.pack(">h", 205) * (1201 ** 2)
+        self.upload("N22E114.hgt", payload, status=200)
+        directory = self.server.studio.upload_dir
+        source, = directory.rglob("*.hgt")
+        jobs = self.server.studio.jobs
+        entered, release, second_ran = Event(), Event(), Event()
+
+        def finish(output, stage):
+            entered.set()
+            if not release.wait(8):
+                raise ValueError("Worker was not released in time.")
+            stage("正在写完工程")
+            file = output / "finished.obj"
+            with source.open("rb") as tile:
+                file.write_bytes(tile.read(2))
+            return JobResult({}, {"obj": file}, None)
+
+        active = jobs.submit("finishing", finish)
+        errors = []
+
+        def close_server():
+            try:
+                self.server.shutdown()
+                self.server.server_close()
+            except Exception as error:
+                errors.append(error)
+
+        threads = []
+        try:
+            self.assertTrue(entered.wait(3))
+            pending = jobs.submit("queued", lambda *_: second_ran.set())
+            threads = [Thread(target=close_server, daemon=True) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            with jobs._changed:
+                self.assertTrue(jobs._changed.wait_for(lambda: jobs._closed, timeout=4))
+            self.assertTrue(source.exists())
+            self.assertFalse(jobs.get(active["id"])["files"])
+        finally:
+            release.set()
+            for thread in threads:
+                thread.join(timeout=6)
+
+        self.assertFalse(any(thread.is_alive() for thread in threads))
+        self.assertFalse(errors)
+        self.assertFalse(second_ran.is_set())
+        self.assertEqual(jobs.get(pending["id"])["status"], "error")
+        self.assertEqual(jobs.get(active["id"])["status"], "ready")
+        self.assertEqual(jobs.output_file(active["id"], "obj").read_bytes(), payload[:2])
+        self.assertFalse(directory.exists())
+        self.assertEqual(neighbor.read_bytes(), b"another session")
+        self.assertEqual(shared.read_bytes(), b"persistent cache")
 
     def test_optional_photon_search_parses_and_reuses_cache(self):
         payload = json.dumps({"type": "FeatureCollection", "features": [

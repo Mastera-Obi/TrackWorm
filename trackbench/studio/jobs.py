@@ -169,6 +169,7 @@ class Jobs:
                     self._running = False
 
     def close(self):
+        """Cancel waiting jobs and let the active job publish its output."""
         with self._changed:
             self._closed = True
             for job in self._queue:
@@ -176,3 +177,4 @@ class Jobs:
                 job.run = None
             self._queue.clear()
             self._changed.notify_all()
+        self._worker.join()
