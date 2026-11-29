@@ -7,7 +7,7 @@ from logging import getLogger
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Condition, Event, Thread
-from time import monotonic
+from time import monotonic, sleep
 from typing import Callable
 from uuid import uuid4
 
@@ -87,6 +87,20 @@ def _file_in(directory: Path, path: Path) -> Path:
     if resolved.parent != directory or not resolved.is_file():
         raise RequestError(404, "此输出文件已移走。")
     return resolved
+
+
+def _rename_output(source: Path, destination: Path) -> None:
+    """Publish or roll back a complete directory after any brief Windows sharing lock."""
+    delays = iter((.05, .1, .2, .4, .8, 1.2, 1.5))
+    while True:
+        try:
+            source.rename(destination)
+            return
+        except PermissionError as error:
+            delay = next(delays, None)
+            if getattr(error, "winerror", None) not in (5, 32, 33) or delay is None or destination.exists():
+                raise
+            sleep(delay)
 
 
 class Jobs:
@@ -221,7 +235,7 @@ class Jobs:
                 progress.check()
                 job.committing, job.progress, job.stage = True, 99, "正在提交完整工程"
             with self.library.scan_lock:
-                directory.rename(job.directory)
+                _rename_output(directory, job.directory)
                 try:
                     if job.project_id:
                         self.library.save(job.id,job.name,job.directory,result,job.request,
@@ -229,7 +243,7 @@ class Jobs:
                     else:
                         self.library.save(job.id, job.name, job.directory, result, job.request)
                 except BaseException:
-                    job.directory.rename(directory)
+                    _rename_output(job.directory, directory)
                     raise
         return result, files
 

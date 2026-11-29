@@ -11,7 +11,7 @@ from unittest.mock import patch
 from trackbench.backend.products import export_products
 from trackbench.backend.progress import BuildCancelled, Progress, network_wait
 from trackbench.geometry import Mesh, TrackModel
-from trackbench.studio.jobs import JobResult, Jobs, RequestError
+from trackbench.studio.jobs import JobResult, Jobs, RequestError, _rename_output
 from trackbench.studio.server import make_studio
 
 
@@ -135,6 +135,47 @@ class CancellationTests(unittest.TestCase):
             ready = completed(jobs, job["id"], "ready")
         self.assertEqual(ready["progress"], 100)
         self.assertEqual(jobs.output_file(job["id"], "obj").read_bytes(), b"complete")
+
+    def test_job_publishes_all_files_after_two_transient_windows_locks(self):
+        jobs = Jobs(self.output)
+        self.addCleanup(jobs.close)
+        rename = Path.rename
+        attempts = []
+
+        def temporary_lock(source, destination):
+            attempts.append(source)
+            if len(attempts) <= 2:
+                self.assertFalse(destination.exists())
+                error = PermissionError("Windows sharing lock")
+                error.winerror = 5 if len(attempts) == 1 else 32
+                raise error
+            return rename(source, destination)
+
+        def build(directory, progress):
+            mesh = directory / "mesh.obj"
+            mesh.write_bytes(b"finished mesh")
+            return JobResult({}, {"obj": mesh}, None)
+
+        with patch.object(Path, "rename", new=temporary_lock):
+            job = jobs.submit("retry publish", build)
+            completed(jobs, job["id"], "ready")
+        self.assertEqual(len(attempts), 3)
+        self.assertEqual(jobs.output_file(job["id"], "obj").read_bytes(), b"finished mesh")
+        self.assertEqual(jobs.library.get(job["id"])["status"], "ready")
+
+    def test_persistent_windows_lock_is_bounded_and_preserves_staging(self):
+        source = self.output.parent / "stage"
+        source.mkdir()
+        destination = self.output.parent / "publication"
+        locked = PermissionError("still locked")
+        locked.winerror = 33
+        with patch.object(Path, "rename", side_effect=locked) as move, patch("trackbench.studio.jobs.sleep"):
+            with self.assertRaises(PermissionError):
+                _rename_output(source, destination)
+        self.assertGreater(move.call_count, 1)
+        self.assertLessEqual(move.call_count, 10)
+        self.assertTrue(source.is_dir())
+        self.assertFalse(destination.exists())
 
     def test_studio_api_returns_cancel_status_and_preserves_format_opt_in(self):
         with make_studio(self.output.parent / "cache", self.output) as server:
