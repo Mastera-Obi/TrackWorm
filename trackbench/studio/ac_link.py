@@ -9,10 +9,11 @@ import shutil
 import stat
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from threading import Lock
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 import zipfile
 
 from .jobs import RequestError
+from .game_search import GameSearch
 
 
 _ID = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_-]{0,95}")
@@ -26,7 +27,29 @@ def _digest(path):
 
 
 def _ready(path):
-    return (path / "acs.exe").is_file() and (path / "content" / "tracks").is_dir()
+    executable = path / "acs.exe"
+    if not (path / "content" / "tracks").is_dir() or not executable.is_file():
+        return False
+    try:
+        with executable.open("rb") as stream:
+            dos = stream.read(64)
+            if len(dos) != 64 or dos[:2] != b"MZ":
+                return False
+            pe_offset = int.from_bytes(dos[60:64], "little")
+            size = os.fstat(stream.fileno()).st_size
+            if pe_offset < 64 or pe_offset + 26 > size:
+                return False
+            stream.seek(pe_offset)
+            header = stream.read(26)  # Signature, COFF header, and optional-header magic.
+    except OSError:
+        return False
+    if len(header) != 26 or header[:4] != b"PE\0\0":
+        return False
+    sections = int.from_bytes(header[6:8], "little")
+    optional_size = int.from_bytes(header[20:22], "little")
+    flags = int.from_bytes(header[22:24], "little")
+    return (sections > 0 and optional_size >= 2 and pe_offset + 24 + optional_size + 40 * sections <= size
+            and flags & 0x0002 != 0 and flags & 0x2000 == 0 and header[24:26] in (b"\x0b\x01", b"\x0b\x02"))
 
 
 def _registry(key, name, machine=False):
@@ -128,8 +151,9 @@ class ACLink:
     def __init__(self, settings):
         self.settings = Path(settings)
         self.lock = Lock()
+        self.search = GameSearch(self.candidates,_ready)
 
-    def root(self):
+    def candidates(self):
         candidates = []
         try:
             saved = json.loads(self.settings.read_text(encoding="utf-8")).get("root")
@@ -140,7 +164,10 @@ class ACLink:
         override = os.environ.get("TRACKWORKBENCH_AC_ROOT")
         if override:
             candidates.insert(0, override)
-        for p in (*map(Path, candidates), *_steam_roots()):
+        return list(dict.fromkeys((*map(Path,candidates), *_steam_roots())))
+
+    def root(self):
+        for p in self.candidates():
             if _ready(p):
                 return p.resolve()
         return None
@@ -169,31 +196,52 @@ class ACLink:
         }
 
     def _target(self, tracks, track_id, ident, digest, files):
+        unused=None
         for candidate in (track_id, f"{track_id}_tw_{ident[:8]}"):
             folder = tracks / candidate
             if folder.resolve() != folder:
                 continue
             if not folder.exists():
-                return folder, False
+                if unused is None:
+                    unused=folder
+                continue
             try:
                 marker = folder / _MARKER
                 if marker.resolve() != marker or marker.stat().st_size > 2 * 1024 * 1024:
                     continue
                 record = json.loads(marker.read_text(encoding="utf-8"))
                 sums = record["files"]
-                if (
-                    record["project"] == ident
-                    and record["package"] == digest
-                    and sums.keys() == {name for _, name in files}
-                    and all(
-                        (path := folder / name).resolve() == path and _digest(path) == value
-                        for name, value in sums.items()
-                    )
-                ):
-                    return folder, True
+                if record["project"] != ident or not isinstance(sums,dict) or not sums:
+                    continue
+                def intact(name,value):
+                    path=folder/name
+                    return (not Path(name).is_absolute() and ".." not in Path(name).parts and path.is_relative_to(folder)
+                            and path.resolve()==path and _digest(path)==value)
+                if not all(intact(name,value) for name,value in sums.items()):
+                    continue
+                if record["package"]==digest and sums.keys()=={name for _,name in files}:
+                    return folder,"current"
+                actual={p.relative_to(folder).as_posix() for p in folder.rglob("*")
+                        if p.is_file() or p.is_symlink() or (hasattr(p,"is_junction") and p.is_junction())}
+                if actual==set(sums)|{_MARKER}:
+                    return folder,"update"
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 pass
+        if unused is not None:
+            return unused,"new"
         raise RequestError(409, "赛道目录和备用目录都已被占用，请在游戏中检查同名赛道。")
+
+    def installed(self,ident,package_path):
+        status=self.status()
+        state="new"
+        if status["available"]:
+            try:
+                with self.lock, zipfile.ZipFile(package_path) as package:
+                    track,files=_members(package)
+                    _,state=self._target(Path(status["tracks_dir"]).resolve(),track,ident,_digest(package_path),files)
+            except (OSError,ValueError,zipfile.BadZipFile):
+                state="conflict"
+        return {**status,"installed":state in ("current","update"),"current":state=="current","state":state}
 
     def install(self, ident, package_path, *, open_only=False, layout=None):
         root = self.root()
@@ -204,7 +252,8 @@ class ACLink:
         try:
             with self.lock, zipfile.ZipFile(package_path) as package:
                 track_id, files = _members(package)
-                folder, current = self._target(tracks, track_id, ident, digest, files)
+                folder, state = self._target(tracks, track_id, ident, digest, files)
+                current=state=="current"
                 if open_only:
                     if not current:
                         raise RequestError(409, "请先将这个版本安装到游戏。")
@@ -226,7 +275,15 @@ class ACLink:
                             ),
                             encoding="utf-8",
                         )
-                        stage.rename(folder)
+                        previous=Path(tmp)/"previous"
+                        if state=="update":
+                            folder.rename(previous)
+                        try:
+                            stage.rename(folder)
+                        except BaseException:
+                            if previous.exists():
+                                previous.rename(folder)
+                            raise
         except zipfile.BadZipFile as error:
             raise ValueError("赛道安装包损坏。") from error
         return {
@@ -257,7 +314,8 @@ class ACLink:
             )
             if car:
                 preset["CarId"] = car
-            uri = "acmanager://race/quick?" + urlencode({"loadPreset": "1", "preset": json.dumps(preset)})
+            uri = "acmanager://race/quick?" + urlencode(
+                {"loadPreset":"1","preset":json.dumps(preset,separators=(",",":"))},quote_via=quote)
             message = f"已向 Content Manager 打开练习预设，所选赛道为 {selected}。"
         elif _scheme("steam"):
             uri = "steam://rungameid/244210"

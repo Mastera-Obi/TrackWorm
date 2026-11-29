@@ -41,7 +41,13 @@ def parser():
     def scene_options(command, roads=True):
         command.add_argument("--terrain-step", type=float, default=24, help="地形目标采样间距（米）")
         command.add_argument("--vegetation", action="store_true", help="按地形与道路净空布置树木")
+        command.add_argument("--vegetation-density", type=int, default=65, help="植被密度（0–100）")
+        command.add_argument("--vegetation-distribution", choices=("balanced","roadside","uniform"), default="balanced")
+        command.add_argument("--ground-material", choices=("grass","earth","rock"), default="grass", help="地表材质")
         if roads:
+            command.add_argument("--road-profile", choices=("flat","smooth","legacy"), default="flat",
+                                 help="水平道路、平顺纵坡或旧版地形跟随")
+            command.add_argument("--road-material", choices=("asphalt","concrete","gravel"), default="asphalt", help="路面材质")
             command.add_argument("--guardrails", action="store_true", help="在机动车道路两侧生成护栏")
             command.add_argument("--roads-only", action="store_true", help="输出道路，省略地形网格")
             command.add_argument("--road-step", type=float, default=3, help="道路目标采样间距（米）")
@@ -155,7 +161,9 @@ def run(args):
     config = SceneSettings(
         terrain_step=args.terrain_step,
         vegetation=args.vegetation, guardrails=getattr(args, "guardrails", False),
-        **{key: getattr(args, key) for key in ("road_step", "road_width", "max_grade", "smoothing", "side_blend")
+        **{key: getattr(args, key) for key in ("road_step", "road_width", "max_grade", "smoothing", "side_blend",
+                                               "road_profile", "road_material","ground_material",
+                                               "vegetation_density","vegetation_distribution")
            if hasattr(args, key)},
     )
     export = {"name": args.name, "track_id": args.track_id, "formats": args.formats, "settings": config,

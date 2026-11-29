@@ -1,73 +1,30 @@
 """Local planting on the actual track surface. Geometry is generated in metres."""
 
-from collections import Counter
 from dataclasses import replace
-from math import cos, isfinite, pi, sin
-from random import Random
+from math import isfinite
 from threading import Lock
 
-from shapely.geometry import MultiLineString, Point, Polygon
-from shapely.ops import linemerge
+from shapely.geometry import Point, box
 from shapely.strtree import STRtree
 
 from ..backend.products import load_project
-from ..backend.scenery import GroundTriangles, Parts
+from ..backend.scenery import (
+    AUTO_MESHES, MAX_FOREST_TREES, SCATTER_ID_BASE, SPECIES, ForestLayout, ForestSite,
+    GroundTriangles, Parts, add_tree, at_density, forest_capacity, forest_meshes, road_footprint,
+    scatter_address, validate_scatter,
+)
 from ..geometry import Mesh
+from ..materials import is_ground, is_road
 
 
-# Height, crown radius and five proportions define each original silhouette.
-_SPECIES = {
-    "broadleaf": ("阔叶乔木", "#487858", 8.2, 2.9, (0.34, 0.62, 0.84, 0.58, 0.78)),
-    "birch": ("白桦", "#91a766", 9.5, 2.0, (0.35, 0.61, 0.85, 0.47, 0.61)),
-    "poplar": ("塔形杨", "#769560", 10.2, 1.65, (0.22, 0.57, 0.86, 0.46, 0.55)),
-    "pine": ("山地松", "#3f705a", 8.5, 2.65, (0.18, 0.32, 0.62, 1.0, 0.64)),
-    "umbrella": ("伞冠树", "#66894e", 6.8, 3.5, (0.59, 0.78, 0.9, 0.66, 0.87)),
-    "shrub": ("林缘灌木", "#89a45d", 1.8, 1.35, (0.10, 0.45, 0.77, 0.71, 0.8)),
-    "round-shrub": ("球形灌木", "#789851", 2.35, 1.15, (0.09, 0.53, 0.82, 0.57, 0.65)),
-    "low-scrub": ("低矮灌丛", "#9fab73", 0.95, 1.6, (0.11, 0.48, 0.78, 0.79, 0.87)),
-}
 _MANUAL = ("TW_PLANT_CROWNS", "TW_PLANT_STEMS")
-_AUTO = ("TREE_CANOPIES", "TREE_TRUNKS")
 
 
 def _palette():
     return [
         dict(id=s, name=data[0], color=data[1], height=data[2], radius=data[3], profile=data[4])
-        for s, data in _SPECIES.items()
+        for s, data in SPECIES.items()
     ]
-
-
-def _add(crowns, stems, x, y, z, species, scale):
-    _, _, h, r, (base, waist, shoulder, lower_radius, upper_radius) = _SPECIES[species]
-    rng = Random(f"{species}/{x:.2f}/{z:.2f}")
-    h *= scale * rng.uniform(0.93, 1.07)
-    r *= scale * rng.uniform(0.92, 1.04)
-    rotation = rng.uniform(0, 2 * pi)
-    bearing = [(cos(rotation + 2 * pi * i / 7), sin(rotation + 2 * pi * i / 7)) for i in range(7)]
-    variation = [rng.uniform(0.85, 1.08) for _ in bearing]
-
-    def crown(level, radius):
-        return crowns.ring(
-            [
-                (x + a * r * radius * v, y + level * h, z + b * r * radius * v)
-                for (a, b), v in zip(bearing, variation)
-            ]
-        )
-
-    trunk_r = max(0.04, h * 0.019)
-
-    def trunk(level, radius):
-        return stems.ring(
-            [(x + a * radius, y + level, z + b * radius) for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
-        )
-
-    stems.connect(trunk(-0.06, trunk_r), trunk(h * waist, trunk_r * 0.6))
-    low, mid, high = crown(base, lower_radius), crown(waist, 1), crown(shoulder, upper_radius)
-    crowns.connect(low, mid)
-    crowns.connect(mid, high)
-    (tip,) = crowns.ring([(x + r * rng.uniform(-0.12, 0.12), y + h, z)])
-    crowns.faces.extend((high[i], tip, high[(i + 1) % 7]) for i in range(7))
-    crowns.faces.extend((low[0], low[i], low[i + 1]) for i in range(1, 6))
 
 
 def _blocks(mesh, vertices, faces):
@@ -111,27 +68,27 @@ def _combine(first, second):
     )
 
 
-def _road_map(meshes):
-    polygons, lines = [], []
-    for mesh in meshes:
-        edges = Counter()
-        pos = [(p[0], p[2]) for p in mesh.positions]
-        for a, b, c in mesh.triangles:
-            polygons.append(Polygon((pos[a], pos[b], pos[c])))
-            for i, j in ((a, b), (b, c), (c, a)):
-                edges[(min(i, j), max(i, j))] += 1
-        outline = [(pos[i], pos[j]) for (i, j), count in edges.items() if count == 1 and pos[i] != pos[j]]
-        if outline:
-            geometry = linemerge(MultiLineString(outline)).simplify(0.35)
-            pieces = geometry.geoms if hasattr(geometry, "geoms") else [geometry]
-            lines.extend([list(p) for p in line.coords] for line in pieces if not line.is_empty)
-    return STRtree(polygons), lines
+def _plant_view(site, source):
+    return {**site.instance(), "x": site.x, "y": site.y, "z": site.z, "source": source}
+
+
+def _plants(auto, manual, drafts):
+    return ([_plant_view(p, "auto") for p in auto] + [_plant_view(p, "manual") for p in manual]
+            + [{**_plant_view(p, "draft"), "add_index": i} for i, p in enumerate(drafts)])
+
+
+def _outline(footprint):
+    if footprint.is_empty:
+        return []
+    boundary = footprint.boundary.simplify(.35)
+    lines = boundary.geoms if hasattr(boundary, "geoms") else (boundary,)
+    return [[list(point) for point in line.coords] for line in lines if not line.is_empty]
 
 
 class PlantScene:
     def __init__(self, model, metadata):
         self.model, self.metadata = model, metadata
-        ground = [m for m in model.meshes if m.material == "terrain" and m.positions]
+        ground = [m for m in model.meshes if is_ground(m.material) and m.triangles]
         maps = ground or [m for m in model.meshes if m.positions]
         xs = [v[0] for m in maps for v in m.positions]
         zs = [v[2] for m in maps for v in m.positions]
@@ -147,7 +104,13 @@ class PlantScene:
             else 2
         )
         self.ground = [GroundTriangles(m, max(grid_step, span / 160)) for m in ground]
-        self.road, roads = _road_map(m for m in model.meshes if m.material == "road")
+        self.extent = box(*bounds)
+        scene = metadata.get("scene", {})
+        self.seed = repr(tuple(scene.get("bounds") or [round(v, 6) for v in bounds]))
+        self.road = road_footprint(m for m in model.meshes if is_road(m.material))
+        self._forest = None
+        self._banks = {}
+        self._bank_lock = Lock()
         width, height = max(3, round(60 * (right - left) / span)), max(3, round(60 * (bottom - top) / span))
         samples = [
             self.height(left + (right - left) * i / (width - 1), top + (bottom - top) * j / (height - 1))
@@ -155,10 +118,12 @@ class PlantScene:
             for i in range(width)
         ]
         self.groups = {}
-        self.plants = []
-        spec = metadata.get("scene", {}).get("plant_instances", [])
+        self.original = {AUTO_MESHES: [], _MANUAL: []}
+        self.ids = set()
+        self.unknown_auto = False
+        spec = scene.get("plant_instances", [])
         by_name = {m.name: m for m in model.meshes}
-        for names in (_AUTO, _MANUAL):
+        for names in (AUTO_MESHES, _MANUAL):
             canopy, stem = (by_name.get(name) for name in names)
             if not canopy and not stem:
                 continue
@@ -173,9 +138,10 @@ class PlantScene:
             ):
                 if names == _MANUAL:
                     raise ValueError("工程的手动植被网格格式无效。")
+                self.unknown_auto = True
                 continue
             count = len(stem.positions) // 8
-            start = len(self.plants)
+            start = len(self.ids)
             for group_index in range(count):
                 roots = stem.positions[group_index * 8 : group_index * 8 + 4]
                 index = start + group_index
@@ -184,23 +150,38 @@ class PlantScene:
                     if isinstance(spec, list) and index < len(spec) and isinstance(spec[index], dict)
                     else {}
                 )
-                self.plants.append(
-                    {
-                        "id": index,
-                        "species": record.get("species", "broadleaf"),
-                        "scale": record.get("scale", 1),
-                        "x": sum(p[0] for p in roots) / 4,
-                        "z": sum(p[2] for p in roots) / 4,
-                    }
-                )
-            self.groups[names] = (canopy, stem, start, count)
+                ident = record.get("id", index)
+                if type(ident) is not int or ident < 0 or ident in self.ids:
+                    ident = index
+                    while ident in self.ids:
+                        ident += 1
+                species = record.get("species")
+                if not isinstance(species, str) or species not in SPECIES:
+                    species = "broadleaf"
+                scale = record.get("scale", 1)
+                if type(scale) not in (int, float) or not .5 <= scale <= 2:
+                    scale = 1
+                self.ids.add(ident)
+                self.original[names].append(ForestSite(
+                    ident, sum(p[0] for p in roots) / 4, roots[0][1] + (.16 if names == AUTO_MESHES else .06),
+                    sum(p[2] for p in roots) / 4, species, scale,
+                ))
+            self.groups[names] = (canopy, stem)
+        self.next_manual = max((i for i in self.ids if i < SCATTER_ID_BASE), default=-1) + 1
+        legacy_density = round(100 * len(self.original[AUTO_MESHES]) / forest_capacity(self.extent.area))
+        if self.original[AUTO_MESHES]:
+            legacy_density = max(1, min(100, legacy_density))
+        self.scatter = {"density": scene.get("vegetation_density", legacy_density),
+                        "distribution": scene.get("vegetation_distribution", "balanced")}
+        self.plants = _plants(self.original[AUTO_MESHES], self.original[_MANUAL], ())
         self.view = {
             "bounds": bounds,
             "terrain": {"width": width, "height": height, "samples": samples},
-            "roads": roads,
+            "roads": _outline(self.road),
             "plants": self.plants,
             "palette": _palette(),
             "can_plant": bool(self.ground),
+            "scatter": self.scatter,
         }
 
     def height(self, x, z):
@@ -210,60 +191,115 @@ class PlantScene:
                 return y
         return None
 
-    def edit(self, changes):
+    def _bank(self, distribution):
+        if not self.ground:
+            return ()
+        with self._bank_lock:
+            if distribution not in self._banks:
+                if self._forest is None:
+                    self._forest = ForestLayout(self.extent, self.road, self.seed)
+                self._banks[distribution] = self._forest.sites(self.height, distribution)
+            return self._banks[distribution]
+
+    def _plan(self, changes):
         adds, removes = changes.get("add", []), changes.get("remove", [])
         if (
             not isinstance(adds, list)
             or not isinstance(removes, list)
             or len(adds) > 500
-            or len(removes) > 10000
+            or len(removes) > max(10000, len(self.ids) + MAX_FOREST_TREES)
         ):
             raise ValueError("每次可新增 500 株植物，删除项须来自本工程。")
-        if any(type(i) is not int or not 0 <= i < len(self.plants) for i in removes):
-            raise ValueError("待删除的植被编号无效。")
+        controls = changes.get("scatter")
+        candidates = self.original[AUTO_MESHES]
+        if "scatter" in changes:
+            if not isinstance(controls, dict) or set(controls) != {"density", "distribution"}:
+                raise ValueError("批量种植需要密度和分布方式。")
+            density, distribution = controls["density"], controls["distribution"]
+            validate_scatter(density, distribution)
+            if self.unknown_auto:
+                raise ValueError("当前工程的自动树网格无法识别，无法重铺。")
+            if density and not self.ground:
+                raise ValueError("批量种植需要工程内的地形网格。")
+            candidates = at_density(self._bank(distribution), density) if density else ()
+        for i in removes:
+            if type(i) is int and i in self.ids:
+                continue
+            # An undo/slider change can refer to a tree in a temporarily hidden distribution.
+            address = scatter_address(i) if controls and type(i) is int else None
+            if not address or address[1] >= len(self._bank(address[0])):
+                raise ValueError("待删除的植被编号无效。")
         removed = set(removes)
-        instances = [{k: p[k] for k in ("species", "scale")} for p in self.plants if p["id"] not in removed]
-        crowns, stems = Parts(_MANUAL[0], "vegetation"), Parts(_MANUAL[1], "bark")
-        for p in adds:
+        auto = [p for p in candidates if p.id not in removed]
+        manual = [p for p in self.original[_MANUAL] if p.id not in removed]
+        drafts = []
+        for i, p in enumerate(adds):
             if (
                 not isinstance(p, dict)
                 or set(p) - {"x", "z", "species", "scale"}
                 or not isinstance(p.get("species"), str)
-                or p["species"] not in _SPECIES
+                or p["species"] not in SPECIES
             ):
                 raise ValueError("请选择素材库里的植物。")
             x, z, scale = p.get("x"), p.get("z"), p.get("scale", 1)
             if (
-                not all(type(v) in (int, float) and isfinite(v) and abs(v) <= 1e8 for v in (x, z, scale))
+                not all(type(v) in (int, float) and abs(v) <= 1e8 and isfinite(v) for v in (x, z, scale))
                 or not 0.5 <= scale <= 2
             ):
                 raise ValueError("种植坐标无效，大小须在 0.5–2 倍之间。")
             y = self.height(x, z)
             if y is None:
                 raise ValueError("这个位置没有可种植的地形，请点选路面旁的地块。")
-            clearance = max(0.35, _SPECIES[p["species"]][3] * scale * 0.6)
-            if len(self.road.query(Point(x, z), predicate="dwithin", distance=clearance)):
+            clearance = SPECIES[p["species"]][3] * scale * 1.13 + 1.3
+            if not self.road.is_empty and self.road.dwithin(Point(x, z), clearance):
                 raise ValueError("树冠离路面太近，请将植物放到路肩以外。")
-            _add(crowns, stems, x, y, z, p["species"], scale)
-            instances.append({"species": p["species"], "scale": scale})
+            drafts.append(ForestSite(self.next_manual + i, x, y, z, p["species"], scale))
+        if controls and auto and (manual or drafts):
+            # Keep hand-placed specimens visible when a new stand lands on the same spot.
+            hand = STRtree([Point(p.x, p.z).buffer(max(2.5, .8 * SPECIES[p.species][3] * p.scale + 1.5),
+                                                   quad_segs=4) for p in (*manual, *drafts)])
+            auto = [p for p in auto if not len(hand.query(Point(p.x, p.z), predicate="intersects"))]
+        return controls, auto, manual, drafts
+
+    def distribute(self, changes):
+        controls, auto, manual, drafts = self._plan(changes)
+        return {**self.view, "scatter": controls or self.scatter, "plants": _plants(auto, manual, drafts)}
+
+    def edit(self, changes):
+        controls, auto, manual, drafts = self._plan(changes)
         replacements = {}
-        for names, (canopy, stem, start, count) in self.groups.items():
-            kept = [i for i in range(count) if i + start not in removed]
+        for names, (canopy, stem) in self.groups.items():
+            if names == AUTO_MESHES and controls:
+                continue
+            keep_ids = {p.id for p in (manual if names == _MANUAL else auto)}
+            kept = [i for i, p in enumerate(self.original[names]) if p.id in keep_ids]
             replacements[names[0]] = _keep(canopy, kept, 22, 40)
             replacements[names[1]] = _keep(stem, kept, 8, 8)
-        if adds:
+        if controls:
+            replacements.update(dict.fromkeys(AUTO_MESHES))
+            replacements.update((m.name, m) for m in forest_meshes(auto))
+        if drafts:
+            crowns, stems = Parts(_MANUAL[0], "vegetation"), Parts(_MANUAL[1], "bark")
+            for p in drafts:
+                add_tree(crowns, stems, p.x, p.y, p.z, p.species, p.scale)
             for part in (crowns, stems):
                 replacements[part.name] = _combine(replacements.get(part.name), part.mesh())
-        meshes = tuple(m for m in self.model.meshes if m.name not in replacements)
-        model = replace(self.model, meshes=meshes + tuple(m for m in replacements.values() if m is not None))
+        meshes = [replacements.pop(m.name, m) for m in self.model.meshes]
+        meshes.extend(replacements.values())
+        model = replace(self.model, meshes=tuple(m for m in meshes if m is not None))
+        instances = [p.instance() for group in (auto, manual, drafts) for p in group]
         scene = {
             **self.metadata.get("scene", {}),
             "vegetation_count": len(instances),
             "plant_instances": instances,
             "mesh_faces": sum(len(m.triangles) for m in model.meshes),
         }
-        if adds or removed:
-            scene["plant_edit"] = {"added": len(adds), "removed": len(removed), "placement": "manual"}
+        if controls:
+            scene.update(vegetation_density=controls["density"], vegetation_distribution=controls["distribution"])
+        if controls or drafts or changes.get("remove"):
+            scene["plant_edit"] = {"added": len(drafts), "removed": len(set(changes.get("remove", ()))),
+                                   "placement": "scatter" if controls else "manual",
+                                   "automatic_count": len(auto), "manual_count": len(manual) + len(drafts)}
         return model, {**self.metadata, "scene": scene}
 
 

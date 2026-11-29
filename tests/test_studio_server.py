@@ -119,7 +119,11 @@ class StudioServerTests(unittest.TestCase):
         self.assertEqual(ready["profile"], [])
         self.assertIsNone(ready["profile_reference"])
         self.assertEqual({file["format"] for file in ready["files"]},
-                         {"project", "obj", "fbx", "metadata", "attribution"})
+                         {"project", "obj", "obj_bundle", "fbx", "metadata", "attribution"})
+        mesh_bundle = next(file for file in ready["files"] if file["format"] == "obj_bundle")
+        code, _, archive = self.request("GET", mesh_bundle["url"])
+        self.assertEqual(code, 200)
+        self.assertEqual(archive[:2], b"PK")
         status, _, preview = self.request("GET", ready["preview_url"])
         self.assertEqual(status, 200)
         self.assertTrue(preview.startswith(MAGIC))
@@ -164,8 +168,9 @@ class StudioServerTests(unittest.TestCase):
         gps = ("lat,lon,alt\n" + "\n".join(f"{lat},{lon},{120 + index * 3}"
                                           for index, (lat, lon) in enumerate(way))).encode("utf-8")
         from_gps = self.completed(self.upload("测试.csv", gps))
-        self.assertEqual(from_gps["profile_reference"], "relative")
-        self.assertEqual(from_gps["profile"][0], [0.0, 0.0])
+        self.assertEqual(from_gps["profile_reference"], "absolute")
+        self.assertEqual(len({height for _, height in from_gps["profile"]}),1)
+        self.assertAlmostEqual(from_gps["profile"][0][1],123.,delta=.1)
         project = next(file for file in from_gps["files"] if file["format"] == "project")
         original = self.root / "outputs" / from_gps["id"] / project["name"]
         original_bytes = original.read_bytes()

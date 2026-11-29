@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 
 from ..export import _track_id
 from ..geometry import TrackModel
+from ..materials import is_ground
 from .products import FORMATS, _read_json, _read_mesh, export_products, load_project
 
 
@@ -132,7 +133,7 @@ def _check_envelope(original, edited):
         span = old_max - old_min
         changed = new_max - new_min
         midpoint_delta = abs(new_max + new_min - old_max - old_min) / 2
-        allowance = 4.0 if axis == "高程" and original.material == "terrain" else 1.0
+        allowance = 4.0 if axis == "高程" and is_ground(original.material) else 1.0
         if (changed < 0.45 * span - allowance or changed > 2.2 * span + allowance
                 or midpoint_delta > max(allowance, 0.12 * span)):
             raise ValueError(f"网格 {original.name} 的{axis}范围偏离模板。请保留世界原点、米制比例和坐标轴。")

@@ -6,9 +6,11 @@ from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
 import math
+from statistics import median
 from typing import Iterable
 
 from .backend.progress import checkpoint, section, update
+from .materials import surface_sources
 from .route import DEMO_SOURCE, GeoPoint, HeightTile, METRES_PER_DEGREE, Route, longitude_delta
 
 
@@ -429,7 +431,56 @@ def _ground(line, width, projection, datum, tiles, demo, progress=None) -> tuple
     return _finish_mesh("1GRASS_TERRAIN", "terrain", positions, triangles, uvs, progress=progress), used_hgt
 
 
-def build_track(route: Route, settings: Settings, height_tiles=(), *, progress=None) -> TrackModel:
+def _flat_ground(reference, road, width, level, projection, datum, tiles, progress):
+    from shapely.geometry import Point, box
+    from shapely.strtree import STRtree
+    from shapely.geometry import LineString
+    from .backend.road_corridor import ground_cells
+    from .backend.road_profile import SHOULDER, components, ease
+    from .backend.scene import SceneGrid, material_mesh
+    from .backend.scenery import road_footprint
+
+    paved = road_footprint((road,))
+    west, north, east, south = paved.bounds
+    margin = max(48., width*4)
+    extent = box(west-margin, north-margin, east+margin, south+margin)
+    grid = SceneGrid(extent, max(2.4, width*.32, (east-west+2*margin)/94, (south-north+2*margin)/94))
+    edges = []
+    for boundary in components(paved.boundary):
+        points = list(boundary.coords)
+        edges.extend(LineString(points[i:i+25]) for i in range(0,len(points)-1,24))
+    index = STRtree(edges)
+    # Route elevations provide an explicitly estimated background where the
+    # user has no HGT coverage. The surveyed HGT takes precedence off-road.
+    sparse = reference[::max(1, len(reference)//96)]
+    used_hgt = False
+
+    def height(x,z):
+        nonlocal used_hgt
+        p = Point(x,z)
+        distance = edges[int(index.nearest(p))].distance(p)
+        if distance <= SHOULDER + 1e-6:
+            return level
+        sample = _tile_height(tiles,*projection.geographic(x,z))
+        if sample is None:
+            total = weights = 0.
+            for px,py,pz in sparse:
+                weight = 1/(40 + (x-px)**2 + (z-pz)**2)
+                total += weight*py
+                weights += weight
+            base = total/weights
+        else:
+            used_hgt = True
+            base = sample-datum
+        return level + (base-level)*ease((distance-SHOULDER)/32.)
+
+    polygons = ground_cells(grid,paved,paved,SHOULDER,32.,progress)
+    mesh = material_mesh(polygons,height,"1GRASS_TERRAIN","terrain",progress)
+    return mesh, used_hgt
+
+
+def build_track(route: Route, settings: Settings, height_tiles=(), *, progress=None, flat=False,
+                elevation_info=None) -> TrackModel:
     """Build a sampled centerline, road, edge paint, and optional terrain or rails."""
     if not math.isfinite(settings.width) or settings.width <= 0:
         raise ValueError("路宽需要大于 0 米。")
@@ -462,6 +513,36 @@ def build_track(route: Route, settings: Settings, height_tiles=(), *, progress=N
                 elevation_source += " · 缺口按线路插值"
     update(progress, 22, "正在核对道路相交")
     _check_at_grade_crossings(line, settings, progress)
+    reference = line
+    if flat:
+        level = float(median(p[1] for p in reference))
+        line = tuple((x,level,z) for x,_,z in reference)
+        try:
+            _check_at_grade_crossings(line, settings, progress)
+        except ValueError as error:
+            raise ValueError("原轨迹在不同高程处交叉，水平化会使上下层重叠。"
+                             "请用含桥隧层级的地图生成该段，或导入保留原高程的工程。") from error
+        if elevation_info is not None:
+            surveyed = has_route_height or bool(tiles) and "HGT" in elevation_source
+            elevation_info.update(road_profile="flat",road_material="asphalt",
+                                  ground_material="grass" if settings.terrain else None,
+                                  road_level_m=level+datum if surveyed else None,
+                                  elevation_datum_m=datum if surveyed else None,
+                                  surface_materials=surface_sources("road","terrain" if settings.terrain else None))
+            if surveyed:
+                if has_route_height:
+                    source_points = [projection.planar(p) for p in route.points]
+                    chain = _chain(source_points,math.dist)
+                    raw = [[s,p.elevation] for s,p in zip(chain,route.points) if p.elevation is not None]
+                else:
+                    raw = [[s,p[1]+datum] for s,p in zip(_chain(reference,_horizontal),reference)]
+                low = min(range(len(raw)),key=lambda i:raw[i][1])
+                high = max(range(len(raw)),key=lambda i:raw[i][1])
+                stride = max(1,math.ceil(len(raw)/16000))
+                indices = sorted({*range(0,len(raw),stride),len(raw)-1,low,high})
+                elevation_info.update(source_elevation_range_m=[raw[low][1],raw[high][1]],
+                                      source_elevation_point_count=len(raw),
+                                      source_elevation_profile_m=[raw[i] for i in indices])
     update(progress, 38, "正在生成道路网格")
     stations = _chain(line, math.dist)
     right = tuple(_right_at(line, index, settings.closed) for index in range(len(line)))
@@ -475,8 +556,11 @@ def build_track(route: Route, settings: Settings, height_tiles=(), *, progress=N
                             (offset - paint_width / 2, offset + paint_width / 2), 0.015,
                             settings.closed, progress))
     if settings.terrain:
-        terrain, used_hgt = _ground(line, settings.width, projection, datum, tiles, route.source == DEMO_SOURCE,
-                                    section(progress, 48, 92))
+        terrain_progress = section(progress, 48, 92)
+        if flat:
+            terrain, used_hgt = _flat_ground(reference,meshes[0],settings.width,level,projection,datum,tiles,terrain_progress)
+        else:
+            terrain, used_hgt = _ground(line,settings.width,projection,datum,tiles,route.source == DEMO_SOURCE,terrain_progress)
         meshes.append(terrain)
         elevation_source += " · HGT 地形" if used_hgt else " · 合成周边地形"
     if settings.guardrails:

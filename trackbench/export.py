@@ -16,7 +16,8 @@ import zlib
 from pathlib import Path
 
 from .backend.progress import checkpoint, section, update
-from .kn5 import MATERIALS, write_kn5
+from .kn5 import surface_png, write_kn5
+from .materials import MATERIALS, PHYSICS
 
 
 def _track_id(name, explicit):
@@ -90,16 +91,19 @@ def _markers(track):
     return markers
 
 
-def _surfaces():
+def _surfaces(meshes):
     records = []
-    for i, (key, friction, valid) in enumerate((("ROAD", 0.98, 1), ("GRASS", 0.62, 0), ("WALL", 0.48, 0))):
+    used = {mesh.material for mesh in meshes if mesh.triangles}
+    for material, (key, friction, dirt, valid) in PHYSICS.items():
+        if material not in used:
+            continue
         values = {
             "KEY": key, "FRICTION": friction, "DAMPING": 0, "WAV": "", "WAV_PITCH": 0,
-            "FF_EFFECT": "NULL", "DIRT_ADDITIVE": 0.6 if key == "GRASS" else 0,
+            "FF_EFFECT": "NULL", "DIRT_ADDITIVE": dirt,
             "BLACK_FLAG_TIME": 0, "IS_VALID_TRACK": valid, "SIN_HEIGHT": 0, "SIN_LENGTH": 0,
             "IS_PITLANE": 0, "VIBRATION_GAIN": 0, "VIBRATION_LENGTH": 0,
         }
-        records.append(f"[SURFACE_{i}]\n" + "\n".join(f"{k}={v}" for k,v in values.items()))
+        records.append(f"[SURFACE_{len(records)}]\n" + "\n".join(f"{k}={v}" for k,v in values.items()))
     return "\n\n".join(records) + "\n"
 
 
@@ -188,13 +192,13 @@ def export_ac(track, destination, track_id=None, *, layouts=None, progress=None)
             marker_file = f"markers_{key}.kn5"
             layout_markers[marker_file] = _markers(layout)
             entries[f"models_{key}.ini"] = _models_ini(scene_name, marker_file)
-            entries[f"{key}/data/surfaces.ini"] = _surfaces()
+            entries[f"{key}/data/surfaces.ini"] = _surfaces(track.meshes)
             info = _ui_information(layout, progress)
             entries[f"{key}/map.png"] = info["outline.png"]
             entries.update({f"ui/{key}/{name}": data for name, data in info.items()})
     else:
         markers = _markers(track)
-        entries = {"models.ini": _models_ini(scene_name), "data/surfaces.ini": _surfaces(),
+        entries = {"models.ini": _models_ini(scene_name), "data/surfaces.ini": _surfaces(track.meshes),
                    **{f"ui/{name}": data for name, data in _ui_information(track, progress).items()}}
     with _staged_path(destination, ".zip") as stage:
         with tempfile.SpooledTemporaryFile(max_size=8*1024*1024) as model:
@@ -222,18 +226,28 @@ def export_ac(track, destination, track_id=None, *, layouts=None, progress=None)
     return {"path": str(Path(destination).resolve()), "track_id": content_id, **stats}
 
 
-def export_obj(track, destination, *, progress=None):
-    """Write one OBJ with named meshes, normals, UVs and per-vertex RGB color."""
+def export_obj(track, destination, *, progress=None, material_library=None):
+    """Write standard diffuse materials and keep per-vertex RGB in the standalone OBJ."""
+    destination = Path(destination)
+    materials = list(dict.fromkeys(m.material for m in track.meshes if m.triangles))
+    if material_library is None:
+        material_library = any(key.startswith(("road_","ground_")) for key in materials)
+    library = destination.with_suffix(".mtl")
+    textures = {key: destination.with_suffix(f".{key}.png") for key in materials} if material_library else {}
     offset, triangles = 1, 0
     with _staged_path(destination, ".obj") as stage:
         with stage.open("w", encoding="utf-8", newline="\n") as f:
             f.write("# Track Workbench | metres | X east, Y up, Z south\n")
+            if material_library:
+                f.write(f"mtllib {library.name}\n")
             for i, mesh in enumerate(track.meshes):
                 update(progress, 100 * i / len(track.meshes), f"正在写出 OBJ 网格 {i + 1}/{len(track.meshes)}")
                 if not len(mesh.triangles):
                     continue
                 name = re.sub(r"[^a-zA-Z0-9_-]", "_", mesh.name) or "mesh"
                 f.write(f"o {i:03}_{name}\n")
+                if material_library:
+                    f.write(f"usemtl {mesh.material}\n")
                 colors = " ".join(f"{byte/255:.4f}" for byte in MATERIALS[mesh.material][1])
                 for row, (x, y, z) in enumerate(mesh.positions):
                     if row % 2048 == 0:
@@ -255,5 +269,15 @@ def export_obj(track, destination, *, progress=None):
                 triangles += len(mesh.triangles)
                 offset += len(mesh.positions)
             checkpoint(progress)
+        blocks = []
+        for key, target in textures.items():
+            color = " ".join(f"{channel/255:.5f}" for channel in MATERIALS[key][1])
+            blocks.append(f"newmtl {key}\nKd {color}\nmap_Kd {target.name}\n")
+            with _staged_path(target, ".png") as texture:
+                texture.write_bytes(surface_png(key))
+        if material_library:
+            with _staged_path(library, ".mtl") as staged_library:
+                staged_library.write_text("\n".join(blocks), encoding="utf-8", newline="\n")
     update(progress, 100, "OBJ 模型已写出")
-    return {"path": str(Path(destination).resolve()), "triangles": triangles, "vertices": offset-1}
+    return {"path": str(destination.resolve()), "triangles": triangles, "vertices": offset-1,
+            "companions": [library.name, *(path.name for path in textures.values())] if material_library else []}

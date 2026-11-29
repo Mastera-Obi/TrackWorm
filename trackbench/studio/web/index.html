@@ -7,18 +7,21 @@
   <title>TrackWorkbench · 赛道工作台</title>
   <link rel="stylesheet" href="/assets/vendor/leaflet/leaflet.css">
   <link rel="stylesheet" href="/assets/app.css">
+  <link rel="stylesheet" href="/assets/workspace.css">
   <script defer src="/assets/vendor/leaflet/leaflet.js"></script>
   <script type="module" src="/assets/app.js"></script>
 </head>
 <body>
   <header class="masthead">
-    <div class="brand"><svg class="brand-mark" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="9" fill="#d4f598"/><g fill="none" stroke="#20352a" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5"><path d="m5 25 9-15 6 11 4-8 7 12"/><path d="m11 25 4-6 4 6h6"/></g></svg><div><strong>TrackWorkbench</strong><small>赛道工作台</small></div></div>
+    <div class="brand"><span class="brand-chip"><img src="/assets/assets/sway.png" alt="SWAY Significance"></span><div><strong>TrackWorkbench</strong><small>赛道工作台</small></div></div>
     <nav class="pages" aria-label="工作区">
       <button id="map-tab" class="page-tab active" aria-current="page"><i data-i="map"></i>地图编辑</button>
       <button id="results-tab" class="page-tab"><i data-i="box"></i>构建结果 <span id="job-count">0</span></button>
       <button id="projects-tab" class="page-tab"><i data-i="folder"></i>工程</button>
     </nav>
     <div class="mast-actions">
+      <button id="expert-tools" class="mast-button" hidden>硬核工具</button><button id="workspace-options" class="mast-button" aria-label="模式与外观" title="模式与外观"><i data-i="settings"></i><span>模式与外观</span></button>
+    
       <span class="connection"><b id="service-dot"></b><span id="service-state">连接中</span></span>
       <button id="import-btn" class="import-btn"><i data-i="import"></i>导入文件</button>
       <input id="import-file" type="file" accept=".gpx,.kml,.geojson,.json,.csv,.twproj,.osm,.hgt" hidden>
@@ -47,7 +50,7 @@
             <div class="point-row"><button id="pick-a" class="point-letter start" aria-label="在地图上选取起点 A" title="在地图上选取起点 A">A</button><form class="point-form" id="form-a"><label for="input-a">起点</label><div class="point-input"><input id="input-a" type="text" placeholder="点选地图或输入地点、坐标" autocomplete="off"><button id="find-a" aria-label="搜索起点" title="搜索起点"><i data-i="search"></i></button></div></form></div>
             <div class="point-row"><button id="pick-b" class="point-letter end" aria-label="在地图上选取终点 B" title="在地图上选取终点 B">B</button><form class="point-form" id="form-b"><label for="input-b">终点</label><div class="point-input"><input id="input-b" type="text" placeholder="点选地图或输入地点、坐标" autocomplete="off"><button id="find-b" aria-label="搜索终点" title="搜索终点"><i data-i="search"></i></button></div></form></div>
           </div>
-          <div class="route-tools"><label class="switch-label"><input id="roundtrip" type="checkbox"><span class="switch"></span>独立计算返程</label><button id="swap-points" class="text-btn" title="交换起终点"><i data-i="swap"></i>互换</button></div>
+          <div class="route-tools"><label class="switch-label"><input id="roundtrip" type="checkbox"><span class="switch"></span>独立计算返程</label><div class="end-tools"><button id="clear-points" class="text-btn">清空 A/B</button><button id="swap-points" class="text-btn" title="交换起终点"><i data-i="swap"></i>互换</button></div></div>
           <div id="route-feedback" class="field-feedback" role="status" hidden></div>
           <button id="stop-route" class="text-btn" hidden>停止预览请求</button>
           <button id="retry-route" class="text-btn" hidden><i data-i="refresh"></i>重试路线预览</button>
@@ -65,20 +68,34 @@
           </details>
         </section>
         <section class="form-section geometry">
-          <h2>模型内容</h2>
+          <h2>生成设置</h2>
+          <label class="studio-field">工程名称<input id="project-name" maxlength="160" placeholder="按路线或区域自动命名"></label>
+          <div class="quality-box">
+            <label class="range-title" for="precision">建模精度 <output id="precision-label"></output></label>
+            <input id="precision" type="range" min="0" max="3" step="1" value="1">
+            <div id="precision-stops" class="range-stops"></div><p id="precision-hint" class="param-note"></p>
+          </div>
+          <div class="material-grid">
+            <label class="studio-field road-param">道路形态<select id="road-profile"><option value="flat">水平道路</option><option value="smooth">平顺山路</option><option value="legacy" hidden>旧版地形跟随</option></select></label>
+            <label class="studio-field road-param">路面材质<select id="road-material"><option value="asphalt">沥青</option><option value="concrete">水泥混凝土</option><option value="gravel">碎石</option></select></label>
+          </div>
           <div class="setting-row"><span><i data-i="mountain"></i>包含山体地形</span><label class="switch-label"><input id="include-terrain" type="checkbox" checked aria-label="包含山体地形"><span class="switch"></span></label></div>
+          <label id="ground-row" class="studio-field">地表材质<select id="ground-material"><option value="grass">草地</option><option value="earth">泥土</option><option value="rock">岩地</option></select></label>
           <div id="paths-row" class="setting-row" hidden><span><i data-i="paths"></i>包含步道与小径</span><label class="switch-label"><input id="include-paths" type="checkbox" checked aria-label="包含步道与小径"><span class="switch"></span></label></div>
-          <div class="generated-features" role="group" aria-label="按规则生成场景设施"><small>按规则布置</small><div><label><input id="vegetation" type="checkbox">生成植被</label><label id="guardrails-row"><input id="guardrails" type="checkbox">生成路侧护栏</label></div></div>
-          <details id="advanced"><summary><span><i data-i="settings"></i>构建参数</span><i data-i="chevron"></i></summary>
-            <div class="advanced-inputs"><label>工程名称<input id="project-name" type="text" maxlength="160" placeholder="按模式自动命名"></label><div class="number-grid">
-              <label class="road-param">道路宽度 m<input id="road-width" type="number" min="0.1" step="any" placeholder="自动"></label><label class="road-param">道路采样 m<input id="road-spacing" type="number" min="1" step="any" value="3"></label><label>地形采样 m<input id="terrain-spacing" type="number" min="1" step="any" value="24"></label>
-            </div></div>
+          <div id="guardrails-row" class="setting-row road-param"><span><i data-i="paths"></i>生成路侧护栏</span><label class="switch-label"><input id="guardrails" type="checkbox" aria-label="生成路侧护栏"><span class="switch"></span></label></div>
+          <div class="setting-row"><span><i data-i="mountain"></i>批量生成植被</span><label class="switch-label"><input id="vegetation" type="checkbox" checked aria-label="批量生成植被"><span class="switch"></span></label></div>
+          <div id="map-forest" class="forest-fields"></div>
+          <details id="advanced"><summary><span><i data-i="settings"></i>高级设置与额外导出</span><i data-i="chevron"></i></summary>
+            <div class="advanced-inputs"><div class="number-grid">
+              <label class="road-param">道路宽度（米）<input id="road-width" type="number" min="0.1" step="any" placeholder="自动"></label><label class="road-param">道路采样间距（米）<input id="road-spacing" type="number" min="1" step="any" required></label><label>地形采样间距（米）<input id="terrain-spacing" type="number" min="1" step="any" required></label>
+            </div><p class="param-note">间距越小，模型细节越多，生成时间越长。</p>
+            <div id="expert-parameters" class="number-grid" hidden><label>最大坡度（0–1）<input id="max-grade" type="number" min="0" max="1" step="any" placeholder="自动"></label><label>平滑距离（米）<input id="smoothing" type="number" min="0" step="any" placeholder="自动"></label><label>路侧过渡（米）<input id="side-blend" type="number" min="0" step="any" placeholder="自动"></label><label>场景外扩（米）<input id="scene-padding" type="number" min="10" max="20000" step="any" placeholder="自动"></label><label>路网外扩（米）<input id="network-padding" type="number" min="10" max="20000" step="any" placeholder="自动"></label></div><div class="extra-formats"><span>额外导出</span><label><input id="export-obj" type="checkbox">OBJ</label><label><input id="export-fbx" type="checkbox">FBX</label></div></div>
           </details>
         </section>
       </div>
       <div class="build-footer">
         <div class="formats-line"><span>生成文件</span><strong id="format-hint">TWPROJ 工程 · AC ZIP</strong></div>
-        <div class="extra-formats"><span>额外导出</span><label><input id="export-obj" type="checkbox">OBJ</label><label><input id="export-fbx" type="checkbox">FBX</label><button id="save-draft-as" class="text-btn" hidden>另存草稿</button></div>
+        <div class="edit-target"><label id="copy-row" hidden><input id="build-copy" type="checkbox">另存为独立工程</label><button id="save-draft-as" class="text-btn" hidden>另存草稿</button></div>
         <div class="build-launch"><button id="build-btn" class="build-btn"><i data-i="build"></i><span>生成赛道</span><i data-i="arrow"></i></button><button id="save-draft" class="outline-btn">保存草稿</button></div>
         <div id="build-message" class="field-feedback" role="status" hidden></div>
       </div>
@@ -104,19 +121,19 @@
       <div class="result-header"><h1 id="result-page-title">构建结果</h1><div class="header-controls"><button id="back-to-projects" class="outline-btn" hidden><i data-i="folder"></i>返回工程</button><button id="back-to-map" class="outline-btn"><i data-i="map"></i>返回地图</button></div></div>
       <div id="empty-results" class="empty-results"><i data-i="box"></i><h2>尚无构建结果</h2><p>回到地图选定路线或范围，即可生成赛道或地形。</p></div>
       <div id="result-detail" hidden>
-        <div class="result-heading"><div><h2 id="job-name"></h2><div class="job-state"><b id="job-indicator"></b><span id="job-stage" role="status"></span></div></div><select id="job-select" aria-label="切换构建任务"></select></div>
-        <div id="project-actions" class="project-actions" hidden><button id="reuse-project" class="outline-btn" hidden><i data-i="map"></i>复用地图参数</button><button id="edit-plants" class="outline-btn"><i data-i="mountain"></i>本地植被编辑</button><button id="install-ac" class="ac-primary" hidden>安装到 AC</button><label id="ac-layout-row" hidden>练习布局 <select id="ac-layout" aria-label="练习赛道布局"></select></label><button id="open-ac" class="outline-btn" hidden>在 AC 中打开</button><button id="result-ac-config" class="text-btn" hidden><i data-i="settings"></i>AC 设置</button></div>
+        <div class="result-heading"><div><h2 id="job-name"></h2><div class="job-state"><b id="job-indicator"></b><span id="job-stage" role="status"></span></div></div><label id="job-select-row" class="job-picker">切换构建结果<select id="job-select"></select></label></div>
+        <div id="project-actions" class="project-actions" hidden><button id="reuse-project" class="outline-btn" hidden><i data-i="map"></i>编辑地图参数</button><button id="edit-plants" class="outline-btn"><i data-i="mountain"></i>编辑植被</button><button id="install-ac" class="ac-primary" hidden>安装到 AC</button><label id="ac-layout-row" hidden>练习布局 <select id="ac-layout" aria-label="练习赛道布局"></select></label><button id="result-ac-config" class="text-btn" hidden><i data-i="settings"></i>AC 设置</button></div>
         <p id="ac-action-message" class="field-feedback" role="status" hidden></p>
         <div class="viewer-wrap"><canvas id="preview-canvas" aria-label="三维模型预览"></canvas><div class="viewer-label"><i data-i="box"></i>三维预览</div><button id="reset-view" aria-label="复位三维视角" title="复位三维视角" hidden><i data-i="focus"></i></button><div id="viewer-message" class="viewer-message" role="status"></div></div>
         <div id="scene-stats" class="scene-stats" hidden></div>
         <div id="profile-panel" class="profile-panel" hidden><div><h2>路线纵剖面</h2><span id="profile-range"></span></div><svg viewBox="0 0 1000 68" preserveAspectRatio="none" role="img" aria-label="路线距离与高程纵剖面"><polygon id="profile-fill" fill="#dfead5"/><polyline id="profile-line" fill="none" stroke="#52865d" stroke-width="1.7" vector-effect="non-scaling-stroke"/></svg></div>
         <div class="output-head"><h2>导出文件</h2><button id="open-folder" class="text-btn" hidden><i data-i="folder"></i>打开输出文件夹</button></div>
-        <div id="files" class="files"></div>
+        <div id="files" class="files"></div><details id="technical-files"><summary>技术文件与数据署名<i data-i="chevron"></i></summary><div id="extra-files" class="files"></div></details>
       </div>
     </section>
     <section id="projects-view" aria-label="本地工程库" hidden>
       <div class="result-header"><div><h1>工程</h1><p>本机保存的赛道与地形</p></div><button id="library-ac-config" class="outline-btn"><i data-i="settings"></i>AC 游戏目录</button></div>
-      <div class="library-bar"><div class="archive-tabs" role="group" aria-label="归档筛选"><button id="projects-active" aria-pressed="true">我的工程</button><button id="projects-archived" aria-pressed="false">已归档</button></div><label class="library-search"><i data-i="search"></i><input id="project-search" type="search" placeholder="搜索工程名称" aria-label="搜索工程名称"></label><button id="refresh-projects" class="outline-btn" aria-label="刷新工程列表" title="刷新工程列表"><i data-i="refresh"></i></button></div>
+      <div class="library-bar"><div class="archive-tabs" role="group" aria-label="归档筛选"><button id="projects-active" aria-pressed="true">我的工程</button><button id="projects-archived" aria-pressed="false">已归档</button><button id="projects-trash" aria-pressed="false">回收站</button></div><label class="library-search"><i data-i="search"></i><input id="project-search" type="search" placeholder="搜索工程名称" aria-label="搜索工程名称"></label><button id="refresh-projects" class="outline-btn" aria-label="刷新工程列表" title="刷新工程列表"><i data-i="refresh"></i></button></div>
       <p id="library-state" role="status"></p><div id="project-list" class="project-list"></div>
     </section>
     <section id="construction-view" aria-label="构建过程" hidden>
@@ -127,7 +144,30 @@
     </section>
   </main>
   <dialog id="rename-dialog"><form id="rename-form"><h2>重命名工程</h2><label>工程名称<input id="rename-input" maxlength="160" required autocomplete="off"></label><p id="rename-message" class="field-feedback" role="status" hidden></p><div class="dialog-actions"><button type="button" id="rename-close" class="outline-btn">取消</button><button class="ac-primary">保存名称</button></div></form></dialog>
-  <dialog id="ac-dialog"><form id="ac-config-form"><h2>Assetto Corsa 游戏目录</h2><p id="ac-status" role="status"></p><label>游戏根目录<input id="ac-root" required autocomplete="off" spellcheck="false" placeholder="例如 D:\SteamLibrary\steamapps\common\assettocorsa"></label><p class="dialog-hint">填写包含 acs.exe 和 content/tracks 的 Assetto Corsa 安装目录。</p><p id="ac-config-message" class="field-feedback" role="status" hidden></p><div class="dialog-actions"><button type="button" id="ac-close" class="outline-btn">关闭</button><button class="ac-primary">保存目录</button></div></form></dialog>
+  <dialog id="remove-dialog"><form id="remove-form"><h2 id="remove-title"></h2><p id="remove-body"></p><p id="remove-message" role="status" hidden></p><div class="dialog-actions"><button type="button" id="remove-close" class="outline-btn">取消</button><button id="remove-confirm" class="danger-btn"></button></div></form></dialog>
+  <dialog id="ac-dialog"><form id="ac-config-form"><h2>Assetto Corsa 游戏目录</h2><p id="ac-status" role="status"></p><div class="scan-bar"><button type="button" id="scan-ac" class="outline-btn"><i data-i="search"></i>全盘查找游戏</button><button type="button" id="pick-ac" class="outline-btn"><i data-i="folder"></i>浏览文件夹</button><button type="button" id="scan-stop" class="text-btn" hidden>停止查找</button></div><p id="scan-state" aria-live="polite" hidden></p><div id="scan-candidates"></div><label>手动填写游戏根目录<input id="ac-root" required autocomplete="off" spellcheck="false" placeholder="例如 D:\SteamLibrary\steamapps\common\assettocorsa"></label><p class="dialog-hint">填写包含 acs.exe 和 content/tracks 的 Assetto Corsa 安装目录。</p><p id="ac-config-message" class="field-feedback" role="status" hidden></p><div class="dialog-actions"><button type="button" id="ac-close" class="outline-btn">关闭</button><button class="ac-primary">保存目录</button></div></form></dialog>
+  <dialog id="workspace-dialog" class="workspace-dialog" aria-labelledby="workspace-title">
+    <div class="brand-hero"><div class="hero-grid"></div><div class="hero-sway"><img src="/assets/assets/sway.png" alt="SWAY Significance"></div><div class="hero-title"><span>TRACKWORKBENCH</span><strong>赛道工作台</strong></div></div>
+    <div class="mode-body"><div class="mode-title"><h2 id="workspace-title">选择工作模式</h2><button id="prefs-close" class="text-btn">关闭</button></div>
+    <div class="experience-cards"><button data-experience="standard"><i data-i="route"></i><strong>简明模式</strong><small>在地图选路线，生成赛道并进入练习。</small></button><button data-experience="expert"><i data-i="settings"></i><strong>硬核模式</strong><small>编写工程配方、调整参数并连接 AI。</small></button></div>
+    <div class="theme-control"><label for="theme-pref">工作台外观</label><select id="theme-pref"><option value="system">跟随系统</option><option value="light">明亮</option><option value="dark">深色</option></select></div>
+    <p id="pref-message" role="status"></p><div class="sticker-strip" aria-label="品牌贴纸"><img src="/assets/assets/pe-tuning.png" alt="PE Tuning"><img src="/assets/assets/sanzhoutian.png" alt="RACING 深圳三洲田"></div></div>
+  </dialog>
+  <dialog id="expert-dialog" class="expert-dialog" aria-labelledby="expert-title"><header class="expert-head"><div><small>TRACKWORKBENCH</small><h2 id="expert-title">硬核工具</h2></div><button id="expert-close" class="outline-btn">关闭</button></header>
+    <nav class="expert-tabs" aria-label="硬核工具"><button data-expert-tab="recipe" aria-pressed="true">工程配方</button><button data-expert-tab="ai" aria-pressed="false">AI 助手</button></nav>
+    <section id="recipe-panel" class="expert-content">
+      <div class="expert-row"><label class="studio-field">编辑方式<select id="recipe-type"><option value="json">JSON 配方</option><option value="script">参数脚本</option></select></label><button id="load-recipe" class="outline-btn">载入当前配方</button><button id="copy-recipe" class="text-btn">复制代码</button></div>
+      <p id="recipe-help" class="param-note"></p><label class="code-label" for="recipe-code">工程代码</label><textarea id="recipe-code" class="code-editor" autocomplete="off" spellcheck="false"></textarea>
+      <div class="expert-row"><button id="validate-recipe" class="outline-btn">验证代码</button><button id="submit-recipe" class="ac-primary">验证并构建</button></div><p id="recipe-status" role="status"></p>
+    </section>
+    <section id="ai-panel" class="expert-content" hidden><p id="ai-context" class="param-note"></p>
+      <details id="ai-settings" open><summary>服务连接<i data-i="chevron"></i></summary><div class="expert-grid"><label class="studio-field">服务提供方<select id="ai-provider"></select></label><label class="studio-field">模型名称<input id="ai-model" autocomplete="off"></label><label class="studio-field full-field">服务地址<input id="ai-url" type="url" spellcheck="false"></label><label class="studio-field full-field">API 密钥<input id="ai-key" type="password" autocomplete="new-password" placeholder="输入密钥"></label></div><div class="expert-row"><label class="inline-check"><input id="ai-remember" type="checkbox">在这台电脑保存密钥</label><button id="ai-save" class="outline-btn">保存连接</button><button id="ai-test" class="text-btn">测试已保存连接</button></div></details>
+      <details id="ai-attachments"><summary>附上工程文件 <span id="attachment-count">0</span></summary><p class="param-note">最多选择六个文件，每份发送前 8 KiB。</p><div id="ai-files"></div></details>
+      <label class="studio-field">想修改什么？<textarea id="ai-instruction" rows="3" placeholder="例如：将路面改为碎石，让道路两侧树木更密。"></textarea></label>
+      <p class="param-note">生成方案时，会向所选服务发送你的要求、当前工程配方以及相关工程摘要。检查方案后可应用到本机。</p><button id="ai-plan" class="ac-primary">生成修改方案</button>
+      <div id="ai-review" hidden><h3>待应用的修改</h3><p id="ai-summary"></p><ol id="ai-actions"></ol><button id="ai-apply" class="ac-primary">确认应用到本机</button></div>
+      <button id="ai-open-work" class="text-btn" hidden><i data-i="folder"></i>打开 AI 工程文件夹</button><details id="ai-skill-details"><summary>查看或复制 AI Skill 与提示词<i data-i="chevron"></i></summary><pre id="ai-skill"></pre><button id="copy-skill" class="text-btn">复制 Skill 与提示词</button></details><p id="ai-status" role="status"></p>
+    </section></dialog>
   <div id="toast" role="status" aria-live="polite" hidden></div>
 </body>
 </html>

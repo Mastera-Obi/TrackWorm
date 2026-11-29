@@ -14,10 +14,13 @@ from shapely.prepared import prep
 from shapely.strtree import STRtree
 
 from ..geometry import Mesh, TrackModel
+from ..materials import GROUND_MATERIALS, MATERIALS, ROAD_MATERIALS, is_road, surface_sources
 from .geography import Bounds
 from .osm import MOTOR_CLASSES, ROAD_CLASSES
 from .progress import checkpoint, section as progress_section, update
-from .scenery import GroundTriangles, build_guardrails, plant_trees
+from .road_corridor import cross_sections, ground_cells, layered_footprints, rounded_alignments
+from .road_profile import BaseProfile, LayerProfile, SHOULDER, ease
+from .scenery import GroundTriangles, build_guardrails, plant_trees, road_footprint, validate_scatter
 
 
 SINGLE_LANE = {"service", "living_street", "track"}
@@ -36,10 +39,22 @@ class SceneSettings:
     side_blend: float = 32
     vegetation: bool = False
     guardrails: bool = False
+    road_profile: str = "flat"
+    road_material: str = "asphalt"
+    ground_material: str = "grass"
+    vegetation_density: int = 65
+    vegetation_distribution: str = "balanced"
 
     def __post_init__(self):
         if type(self.vegetation) is not bool or type(self.guardrails) is not bool:
             raise ValueError("植被和护栏选项须为布尔值。")
+        if self.road_profile not in ("flat", "smooth", "legacy"):
+            raise ValueError("道路形态须为 flat、smooth 或 legacy。")
+        if not isinstance(self.road_material, str) or self.road_material not in ROAD_MATERIALS:
+            raise ValueError("路面材质须为 asphalt、concrete 或 gravel。")
+        if not isinstance(self.ground_material, str) or self.ground_material not in GROUND_MATERIALS:
+            raise ValueError("地表材质须为 grass、earth 或 rock。")
+        validate_scatter(self.vegetation_density, self.vegetation_distribution)
         for name in ("terrain_step", "road_step"):
             if not isfinite(getattr(self, name)) or getattr(self, name) < 1:
                 raise ValueError("道路和地形采样间距须至少为 1 米。")
@@ -275,6 +290,9 @@ class RoadHeights:
         height = values[left] + max(0, min(1, ratio)) * (values[right] - values[left])
         return section, height, section.line.distance(point) if distance else None
 
+    def height(self, x, z):
+        return self.nearest(Point(x, z), distance=False)[1]
+
 
 def material_mesh(shapes, height, name, material, progress=None):
     positions = []
@@ -416,37 +434,64 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
         update(progress, 0, "正在整理道路与高程剖面")
         if routes:
             paths = tuple(route_sections(network, routes, frame, extent, settings, progress))
-            fitted = route_profiles(paths, surface, settings, progress)
+            if settings.road_profile == "legacy":
+                fitted = route_profiles(paths, surface, settings, progress)
             sections = (section for path in paths for section in path)
         else:
             sections = network_sections(network, frame, extent, settings, road_scope, progress_section(progress, 0, 16))
+        if settings.road_profile == "smooth":
+            sections = list(sections)
+            rounded = rounded_alignments(sections)
+            if routes:
+                by_id = {id(original): new for original,new in zip(sections,rounded)}
+                paths = tuple([by_id[id(road)] for road in path] for path in paths)
+            sections = rounded
         for road in sections:
             layers[road.layer].append(road)
         if not layers:
             raise ValueError("所选范围没有符合当前筛选条件的 OSM 道路。")
 
     meshes, masks, profiles = [], {}, {}
+    all_roads = [r for group in layers.values() for r in group]
+    engineered = settings.road_profile != "legacy" and bool(all_roads)
+    base_profile = BaseProfile(all_roads, surface, settings, progress) if engineered else None
+    if engineered:
+        masks = layered_footprints(layers, extent, settings.road_step, progress)
+    road_key, ground_key = ROAD_MATERIALS[settings.road_material], GROUND_MATERIALS[settings.ground_material]
+    road_prefix, ground_prefix = MATERIALS[road_key][0], MATERIALS[ground_key][0]
     grid = SceneGrid(extent, settings.terrain_step)
     road_end = 59 if terrain else 84
     for i, (layer, sections) in enumerate(sorted(layers.items())):
         start, end = (16 + n / len(layers) * (road_end - 16) for n in (i, i + 1))
         step = progress_section(progress, start, end)
         update(step, 0, "正在生成道路轮廓")
-        polygons = []
-        for road in sections:
-            checkpoint(step)
-            polygons.append(road.line.buffer(road.width / 2, quad_segs=4))
-        mask = masks[layer] = unary_union(polygons).intersection(extent).segmentize(settings.road_step)
-        curves = profiles[layer] = RoadHeights(sections, surface, settings, fitted, step)
-
-        def road_y(x, z, sampler=curves):
-            return sampler.nearest(Point(x, z), distance=False)[1]
-
-        mesh = material_mesh(road_cells(grid, mask, step), road_y, f"1ROAD_L{layer}", "road", step)
+        if engineered:
+            mask = masks[layer]
+        else:
+            polygons = [r.line.buffer(r.width / 2, quad_segs=4) for r in sections]
+            mask = unary_union(polygons).intersection(extent).segmentize(settings.road_step)
+        curves = (LayerProfile(base_profile, layer, sections, all_roads, settings, step) if engineered
+                  else RoadHeights(sections, surface, settings, fitted, step))
+        profiles[layer] = curves
+        if mask.is_empty:
+            continue
+        if engineered and curves.constant is None:
+            panels, mask = cross_sections(mask, sections, max(r.width for r in sections)*.75+2, settings.road_step, step)
+            def panel_cells():
+                for index, panel in enumerate(panels):
+                    if index % 64 == 0:
+                        update(step, 100*index/len(panels), "正在生成道路横断面")
+                    yield from road_cells(grid, panel)
+            shapes = panel_cells()
+        else:
+            shapes = road_cells(grid, mask, step)
+        masks[layer] = mask
+        mesh = material_mesh(shapes, curves.height, f"{road_prefix}_L{layer}", road_key, step)
         if mesh is not None:
             meshes.append(mesh)
 
     ground = None
+    blend = settings.side_blend
     if terrain:
         terrain_progress = progress_section(progress, road_end if roads else 0, 84)
         hole = masks.get(0, box(0, 0, 0, 0).buffer(0))
@@ -469,8 +514,52 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
             mix = mix * mix * (3 - 2 * mix)
             return height + (base - height) * mix
 
-        ground = material_mesh(terrain_cells(grid, hole, terrain_progress),
-                               terrain_y, "1GRASS_TERRAIN", "terrain", terrain_progress)
+        if engineered:
+            # Cut a visible, driveable open trench for a negative layer. A
+            # crossing surface on another level stays independent of that cut.
+            hole = unary_union([shape for level, shape in masks.items() if level <= 0])
+            corridor = unary_union(list(masks.values()))
+            if base_profile.flat and blend:
+                maximum_cut = max(abs(surface(*r.line.interpolate(.5, normalized=True).coords[0])-base_profile.level)
+                                  for r in all_roads)
+                blend = max(blend, min(3*blend, 2*maximum_cut))
+            # Distance to the actual pavement polygon includes varying widths
+            # and junctions. An index of its short boundary pieces avoids a
+            # whole-route projection for every remote DEM vertex.
+            from .road_profile import components
+            borders = []
+            for boundary in components(corridor.boundary):
+                pts = list(boundary.coords)
+                borders.extend(LineString(pts[j:j+25]) for j in range(0,len(pts)-1,24))
+            boundary_index = STRtree(borders)
+            region = prep(corridor)
+            negative = [(masks[k],profiles[k]) for k in masks if k < 0]
+            def engineered_ground(x, z):
+                p = Point(x, z)
+                if region.intersects(p):
+                    distance = 0.
+                else:
+                    edge = int(boundary_index.nearest(p))
+                    distance = borders[edge].distance(p)
+                if distance > SHOULDER+blend+1e-6:
+                    return surface(x,z)
+                deck = base_profile.at(p)
+                if negative:
+                    candidates = [(mask.distance(p), sampler) for mask, sampler in negative]
+                    closest, sampler = min(candidates, key=lambda pair: pair[0])
+                    # Ground-level decks own their crossing and meet their
+                    # shoulders. Outside that deck the lower portal stays open.
+                    if closest <= distance + 1e-6 and (0 not in masks or masks[0].distance(p) > closest+1e-6):
+                        deck = sampler.height(x,z)
+                if distance <= SHOULDER+1e-6:
+                    return deck
+                mix = ease((distance-SHOULDER)/blend) if blend else 1.
+                return deck+(surface(x,z)-deck)*mix
+            ground_shapes = ground_cells(grid,hole,corridor,SHOULDER,blend,terrain_progress)
+            ground_y = engineered_ground
+        else:
+            ground_shapes, ground_y = terrain_cells(grid,hole,terrain_progress), terrain_y
+        ground = material_mesh(ground_shapes, ground_y, f"{ground_prefix}_TERRAIN", ground_key, terrain_progress)
         if ground is not None:
             meshes.append(ground)
     if not meshes:
@@ -481,15 +570,20 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
     width = settings.road_width or 6.2
     datum = min(point[1] for mesh in meshes for point in mesh.positions)
     tree_count, rail_length = 0, 0.0
+    tree_instances = []
     if settings.vegetation:
         step = progress_section(progress, 84, 90)
         update(step, 0, "正在准备植被落点")
         tree_surface = GroundTriangles(ground, max(grid.dx, grid.dz), step).height if ground else surface
-        extras, tree_count = plant_trees(extent, masks, tree_surface, repr(bounds.as_tuple()), step)
+        vegetation_footprint = (road_footprint(m for m in meshes if is_road(m.material))
+                                if roads and settings.vegetation_density else None)
+        extras, tree_count = plant_trees(extent, masks, tree_surface, repr(bounds.as_tuple()), step,
+                                        density=settings.vegetation_density, distribution=settings.vegetation_distribution,
+                                        instances=tree_instances, footprint=vegetation_footprint)
         meshes.extend(extras)
     if settings.guardrails and roads:
         step = progress_section(progress, 90 if settings.vegetation else 84, 96)
-        barriers, rail_length = build_guardrails(extent, layers, masks, profiles, step)
+        barriers, rail_length = build_guardrails(extent, layers, masks, profiles, step, engineered=engineered)
         if barriers is not None:
             meshes.append(barriers)
     update(progress, 96, "正在整理网格与赛道布局")
@@ -502,6 +596,12 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
         if routes:
             if any(not path for path in paths):
                 raise ValueError("道路段过短，无法生成出生点。")
+            if engineered:
+                for path in paths:
+                    for road in path:
+                        points, metres = section_stations(road, settings.road_step)
+                        sampler = profiles[road.layer]
+                        fitted[id(road)] = metres, [sampler.height(x,z) for x,z in points]
             center, distances = drive_path(paths[0], fitted, settings.road_step)
             width = paths[0][0].width
             if len(paths) == 2:
@@ -511,7 +611,7 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
                     layouts[key] = {"centerline": [(x, y - datum, z) for x, y, z in positions],
                                     "distances": metres, "width": path[0].width}
         else:
-            positions = [(x, profiles[chosen_layer].nearest(Point(x, z), distance=False)[1], z)
+            positions = [(x, profiles[chosen_layer].height(x,z), z)
                          for x, z in section.line.segmentize(settings.road_step).coords]
             center = tuple(positions)
             distances = tuple(chainage([(x, z) for x, _, z in center]))
@@ -532,10 +632,24 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
         "mesh_faces": sum(len(mesh.triangles) for mesh in shifted),
         "route_lengths_m": [route.length_m for route in routes],
         "vegetation_count": tree_count, "guardrail_length_m": rail_length,
+        "vegetation_density": settings.vegetation_density if settings.vegetation else 0,
+        "vegetation_distribution": settings.vegetation_distribution, "plant_instances": tree_instances,
+        "road_profile": settings.road_profile if roads else None,
+        "bend_rounding_tolerance_m": .45 if roads and settings.road_profile == "smooth" else None,
+        "road_level_m": base_profile.level if engineered and base_profile.flat else None,
+        "shoulder_width_m": SHOULDER if engineered and terrain else None,
+        "terrain_blend_m": blend if roads and terrain else None,
+        "layer_height_m": LAYER_HEIGHT if any(layers) else None,
+        "short_layer_approaches": sum(getattr(p, "short_approaches", 0) for p in profiles.values()),
+        "road_material": settings.road_material if roads else None,
+        "ground_material": settings.ground_material if terrain else None,
+        "surface_materials": surface_sources(road_key if roads else None, ground_key if terrain else None),
         "scenery_source": "规则生成的装饰树木与路侧护栏，位置未经实地测绘。" if tree_count or rail_length else None,
         "layouts": layouts,
-        "coverage": ("Visible road surfaces follow OSM geometry. Bridge and tunnel height offsets use "
-                     "OSM layer tags and an approximate vertical transition."),
+        "coverage": ("OSM centreline geometry. Ground-level roads share one elevation in flat mode. "
+                     "Tagged layers use a nominal 4.5 m separation and eased connecting ramps; "
+                     "negative layers are open cuts. Widths, gradients and materials may be design choices."
+                     if engineered else "Terrain follows the DEM; legacy road grades use the original fitting algorithm."),
     }
     update(progress, 100, "场景建模完成")
     return model, details

@@ -14,3 +14,7 @@ under ODbL 1.0. The bundled terrain grid and shaded relief derive from Mapzen
 Terrain Tiles. Source tile hashes, upstream attribution and data-source links
 are included in trackbench/studio/data/wutong.dem.json. Leaflet and the WebView2
 SDK components retain their respective licenses in windows/licenses.
+
+The SWAY SIGNIFICANCE, P.E.Tuning and Racing Shenzhen Sanzhoutian sticker
+artwork in the desktop interface was supplied for this distribution. The
+respective owners retain the rights to their artwork and marks.

@@ -13,8 +13,66 @@ from .preview import write_preview
 
 
 _PROJECT = re.compile(
-    r"/api/projects/([a-f0-9]{32})(?:/(preview|files/[a-z]+|rename|archive|open-folder|install-ac|open-ac|plants(?:/preview|/save)?))?"
+    r"/api/projects/([a-f0-9]{32})(?:/(preview|files/[a-z_]+|rename|archive|trash|restore|purge|revisions|ac-status|open-folder|install-ac|open-ac|plants(?:/preview|/distribute|/save)?))?"
 )
+_DISCOVER = re.compile(r"/api/ac/discover/([a-f0-9]{32})(/cancel)?")
+
+
+def submit_plants(studio, ident, changes):
+    from .server import _job_result
+
+    if not (changes.get("remove") or changes.get("add") or changes.get("scatter")):
+        raise ValueError("请先调整分布、添加或删除植被。")
+    copy = changes.get("save_as", False)
+    if type(copy) is not bool:
+        raise ValueError("另存选项无效。")
+    library = studio.jobs.library
+    project = library.writable(ident)
+    ident = project["id"]
+    token = project["revision_token"]
+    if changes.get("revision_token", token) != token:
+        raise ValueError("工程已更新，请重新打开。")
+    project_file = library.file(ident, "project")
+    source = studio.plants.open(project_file)
+    name = project_name(changes.get("name", project["name"] + (" · 副本" if copy else "")))
+    formats = [f["format"] for f in project["files"] if f["format"] in FORMATS]
+    request = project["request"]
+    if request:
+        request["name"] = name
+        if scatter := changes.get("scatter"):
+            if not isinstance(scatter,dict) or set(scatter)!={"density","distribution"}:
+                raise ValueError("批量种植需要密度与分布方式。")
+            from ..backend.scenery import validate_scatter
+            validate_scatter(scatter["density"],scatter["distribution"])
+            request.setdefault("settings", {}).update(vegetation=True, vegetation_density=scatter["density"],
+                                                       vegetation_distribution=scatter["distribution"])
+
+    def run(directory, progress):
+        progress.update(3, "正在根据本地工程更新植被")
+        model, metadata = source.edit(changes)
+        model = replace(model, name=name)
+        scene = metadata["scene"]
+        scene.setdefault("mode", project["mode"])
+        if copy:
+            scene.update(parent_project_id=ident, independent_copy=True)
+        exports = export_products(model, directory, metadata, track_id=None if copy else project_file.stem,
+                                  formats=formats, progress=progress.section(18, 91))
+        return _job_result(model, scene, exports, directory, progress)
+
+    return studio.jobs.submit(name, run, request=request, target=None if copy else ident, expected=token)
+
+
+def _pick_root():
+    import tkinter
+    from tkinter.filedialog import askdirectory
+
+    root = tkinter.Tk()
+    root.withdraw()
+    try:
+        root.attributes("-topmost", True)
+        return askdirectory(title="选择 Assetto Corsa 安装目录", parent=root, mustexist=True) or ""
+    finally:
+        root.destroy()
 
 
 def read(handler, path, query):
@@ -24,17 +82,28 @@ def read(handler, path, query):
     library = studio.jobs.library
     if path == "/api/ac":
         handler._json(200, studio.ac.status())
+    elif (discovery := _DISCOVER.fullmatch(path)) and discovery[2] is None:
+        handler._json(200, studio.ac.search.get(discovery[1]))
     elif path == "/api/projects":
         fields = parse_qs(query, keep_blank_values=True, max_num_fields=1)
-        if set(fields) - {"archived"} or fields.get("archived", ["0"]) not in (["0"], ["1"]):
+        if set(fields) - {"archived", "state"} or fields.get("archived", ["0"]) not in (["0"], ["1"]):
             raise ValueError("工程列表筛选无效。")
-        handler._json(200, {"projects": library.list(fields.get("archived") == ["1"])})
+        handler._json(200, {"projects": library.list(fields.get("archived") == ["1"], state=fields.get("state", [None])[0])})
     elif match := _PROJECT.fullmatch(path):
         ident, action = match.groups()
         if not action:
             handler._json(200, library.open(ident))
+        elif action == "revisions":
+            handler._json(200, {"projects": library.revisions(ident)})
+        elif action == "ac-status":
+            project = library.get(ident)
+            value = (studio.ac.installed(project["id"], library.file(ident,"ac")) if project["has_ac"] else
+                     {**studio.ac.status(), "installed":False, "current":False, "state":"unavailable"})
+            handler._json(200, value)
         elif action == "plants":
-            handler._json(200, studio.plants.open(library.file(ident, "project")).view)
+            project = library.get(ident)
+            handler._json(200, {**studio.plants.open(library.file(ident, "project")).view,
+                                 "project_id":project["id"], "revision_token":project["revision_token"]})
         elif action == "preview" or action.startswith("files/"):
             fmt = action.removeprefix("files/")
             handler._file(
@@ -50,11 +119,20 @@ def read(handler, path, query):
 
 
 def write(handler, path):
-    from .server import _fields, _job_result, _open_folder
+    from .server import _fields, _open_folder
 
     studio = handler.server.studio
     library = studio.jobs.library
-    if path == "/api/ac/config":
+    if path == "/api/ac/discover":
+        _fields(handler._json_body(), ())
+        handler._json(200, studio.ac.search.begin())
+    elif (discovery := _DISCOVER.fullmatch(path)) and discovery[2]:
+        _fields(handler._json_body(), ())
+        handler._json(200, studio.ac.search.get(discovery[1], cancel=True))
+    elif path == "/api/ac/pick":
+        _fields(handler._json_body(), ())
+        handler._json(200, {"root":_pick_root()})
+    elif path == "/api/ac/config":
         body = _fields(handler._json_body(), ("root",), ("root",))
         handler._json(200, studio.ac.config(body["root"]))
     elif path == "/api/projects/drafts":
@@ -74,19 +152,26 @@ def write(handler, path):
             _fields(handler._json_body(), ())
             _open_folder(library.folder(ident))
             handler._json(200, {"opened": True})
+        elif action in ("trash", "restore", "purge"):
+            _fields(handler._json_body(), ())
+            handler._json(200, library.purge(ident) if action == "purge" else library.recycle(ident, action == "trash"))
         elif action in ("install-ac", "open-ac"):
-            body = _fields(handler._json_body(), ("layout",) if action == "open-ac" else ())
+            body = _fields(handler._json_body(), ("layout", "install_if_needed") if action == "open-ac" else ())
+            ident = library.writable(ident)["id"]
+            if body.get("install_if_needed") is True:
+                studio.ac.install(ident, library.file(ident, "ac"))
             handler._json(
                 200,
                 studio.ac.install(
                     ident, library.file(ident, "ac"), open_only=action == "open-ac", layout=body.get("layout")
                 ),
             )
-        elif action in ("plants/preview", "plants/save"):
-            changes = _fields(handler._json_body(256 * 1024), ("remove", "add", "name"))
-            project = library.get(ident)
+        elif action in ("plants/preview", "plants/distribute", "plants/save"):
+            changes = _fields(handler._json_body(256 * 1024), ("remove", "add", "name","scatter","save_as","revision_token"))
             file = library.file(ident, "project")
-            if action == "plants/preview":
+            if action == "plants/distribute":
+                handler._json(200, studio.plants.open(file).distribute(changes))
+            elif action == "plants/preview":
                 with studio.plant_preview_lock:
                     model, _ = studio.plants.open(file).edit(changes)
                     with TemporaryDirectory(prefix="trackbench-plant-preview-") as temp:
@@ -94,27 +179,7 @@ def write(handler, path):
                         write_preview(model, preview)
                         handler._file(preview, "application/octet-stream")
             else:
-                if not changes.get("remove") and not changes.get("add"):
-                    raise ValueError("请先添加或删除植被。")
-                name = project_name(changes.get("name", project["name"][:152] + " · 植被修订"))
-                formats = [f["format"] for f in project["files"] if f["format"] in FORMATS]
-
-                def run(directory, progress):
-                    progress.update(0, "读取本地工程和种植位置")
-                    source = studio.plants.open(file)
-                    progress.update(8, "正在生成植被网格")
-                    model, metadata = source.edit(changes)
-                    model = replace(model, name=name)
-                    mode = project["mode"]
-                    metadata["scene"].setdefault("mode", mode)
-                    metadata["scene"]["parent_project_id"] = ident
-                    # A revision always carries its parent geometries, data sources and drive layouts.
-                    exports = export_products(
-                        model, directory, metadata, formats=formats, progress=progress.section(18, 91)
-                    )
-                    return _job_result(model, metadata["scene"], exports, directory, progress)
-
-                handler._json(202, studio.jobs.submit(name, run, request=project["request"]))
+                handler._json(202, submit_plants(studio, ident, changes))
         else:
             raise RequestError(405, "不支持这项工程操作。")
     else:

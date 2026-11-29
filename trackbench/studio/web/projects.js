@@ -1,6 +1,7 @@
 import {icon} from './icons.js';
 
 const el=id=>document.getElementById(id);
+const projectId=p=>p?.project_id || p?.id;
 const endpoint=id=>'/api/projects/'+encodeURIComponent(id);
 const types={route:'A/B 路线',roundtrip:'往返路线',area:'区域路网',terrain:'纯地形',import:'导入工程'};
 function button(text,style,action) {
@@ -12,107 +13,158 @@ function dateText(value) {
   return Number.isFinite(parsed.getTime())?parsed.toLocaleString('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}):'';
 }
 export function projectLibrary({request,post,open,reuse,current,changed,addVersion,notify}) {
-  let items=[],archive=false,revision=0,renaming=null,acInfo=null,acRevision=0,visibleCount=40,acLookup=null;
-  const actionKey=(project,verb)=>project.id+'/'+verb;
-  const inFlight=new Set(),messages=new Map();
+  let items=[],section='active',revision=0,renaming,removing,visibleCount=40;
+  let acId=null,installInfo=null,acVersion=0,checking=false,statusError='',configVersion=0,scan=null,scanTimer,scanEpoch=0;
+  const busy=new Set(),messages=new Map();
+  const tabIds={active:'projects-active',archived:'projects-archived',trash:'projects-trash'};
+  function openSafe(id){open(id).catch(e=>notify(e.message));}
+  async function change(p,verb,body={},message=''){
+    const data=await post(endpoint(p.id)+'/'+verb,body);changed({...p,...data,removed:['trash','purge'].includes(verb)});await refresh();if(message)notify(message);
+  }
+  function remove(p,permanent){
+    removing={p,permanent};el('remove-title').textContent=permanent?'永久删除工程？':'移到回收站？';
+    el('remove-body').textContent='「'+p.name+'」'+(permanent?'的本地工程文件及历史版本将被永久删除，无法恢复。':'及其历史版本将一起移入回收站，可以恢复。');
+    el('remove-confirm').textContent=permanent?'永久删除':'移到回收站';el('remove-message').hidden=true;el('remove-dialog').showModal();el('remove-close').focus();
+  }
+  async function history(p,host,toggle){
+    if(host.childElementCount){host.hidden=!host.hidden;toggle.setAttribute('aria-expanded',String(!host.hidden));return;}
+    toggle.disabled=true;
+    try{const data=await request(endpoint(p.id)+'/revisions');
+      for(const [index,v] of (data.projects || []).entries()){
+        const row=button((v.name || p.name)+' · '+(dateText(v.updated_at)||'版本 '+(index+1)),'text-btn',()=>openSafe(v.id));host.append(row);
+      }
+      host.hidden=false;toggle.setAttribute('aria-expanded','true');
+    }catch(e){notify(e.message);}finally{toggle.disabled=false;}
+  }
   function rows(){
     const parent=el('project-list'),q=el('project-search').value.trim().toLocaleLowerCase();
     const list=items.filter(p=>String(p.name || '').toLocaleLowerCase().includes(q));parent.replaceChildren();
-    el('library-state').textContent=list.length?'共 '+list.length+' 个工程':(q?'没有匹配「'+el('project-search').value.trim()+'」的工程。':archive?'归档的工程会显示在这里，可随时恢复。':'完成一次构建或导入工程后，可在这里重新打开。');
+    el('library-state').textContent=list.length?'共 '+list.length+' 个工程':q?'没有找到同名工程。':section==='trash'?'回收站为空。':section==='archived'?'归档的工程会显示在这里。':'完成一次构建或保存草稿，即可在这里继续编辑。';
     for(const p of list.slice(0,visibleCount)){
-      const row=document.createElement('article'),mark=document.createElement('span'),info=document.createElement('div'),actions=document.createElement('div'),meta=document.createElement('small');
-      row.className='project-row';row.dataset.projectId=p.id;mark.className='project-mark';mark.append(icon(p.mode==='terrain'?'mountain':'box'));
-      info.className='project-row-info';actions.className='project-row-controls';
-      const details=async()=>{try{await open(p.id);}catch(e){notify(e.message);}};
-      const name=button(p.name || '未命名工程','',details);
+      const wrapper=document.createElement('div'),row=document.createElement('article'),mark=document.createElement('span'),info=document.createElement('div'),actions=document.createElement('div'),meta=document.createElement('small'),versions=document.createElement('div');
+      wrapper.className='project-entry';row.className='project-row';row.dataset.projectId=p.id;mark.className='project-mark';mark.append(icon(p.mode==='terrain'?'mountain':'box'));
+      info.className='project-row-info';actions.className='project-row-controls';versions.className='revision-list';versions.hidden=true;
       const draft=p.status==='draft'||p.kind==='draft';
-      meta.textContent=[draft?'草稿':'',types[p.mode] || '本地工程',p.has_ac?'AC 赛道':'',dateText(p.updated_at)].filter(Boolean).join(' · ');
-      info.append(name,meta);actions.append(button(draft?'继续编辑':'打开工程','outline-btn',details),button('重命名','text-btn',()=>{
-        renaming=p;el('rename-message').hidden=true;el('rename-input').value=p.name;el('rename-dialog').showModal();el('rename-input').select();
-      }),button(archive?'恢复':'归档','text-btn',async e=>{
-        const control=e.currentTarget;control.disabled=true;
-        try{const value=await post(endpoint(p.id)+'/archive',{archived:!p.archived});changed({...p,...value});await refresh();notify(p.archived?'工程已恢复。':'工程已归档，可在「已归档」中恢复。');}
-        catch(error){notify(error.message);}finally{control.disabled=false;}
-      }));
-      row.append(mark,info,actions);parent.append(row);
+      const name=section==='trash'?document.createElement('strong'):button(p.name || '未命名工程','',()=>openSafe(p.id));name.textContent=p.name || '未命名工程';
+      meta.textContent=[draft?'草稿':'',types[p.mode] || '本地工程',p.has_ac?'可驾驶':'',dateText(p.updated_at)].filter(Boolean).join(' · ');
+      info.append(name,meta);
+      if(section==='trash'){
+        actions.append(button('恢复工程','outline-btn',()=>change(p,'restore',{},p.archived?'工程已恢复到「已归档」。':'工程已恢复到「我的工程」。').catch(e=>notify(e.message))),
+          button('永久删除','text-btn destructive',()=>remove(p,true)));
+      }else{
+        actions.append(button(draft?'继续编辑':'打开工程','outline-btn',()=>openSafe(p.id)));
+        if(p.revision_count>1){const toggle=button('历史版本（'+p.revision_count+'）','text-btn',e=>history(p,versions,e.currentTarget));toggle.setAttribute('aria-expanded','false');actions.append(toggle);}
+        actions.append(button('重命名','text-btn',()=>{
+          renaming=p;el('rename-message').hidden=true;el('rename-input').value=p.name;el('rename-dialog').showModal();el('rename-input').select();
+        }),button(section==='archived'?'取消归档':'归档','text-btn',()=>change(p,'archive',{archived:section!=='archived'},section==='archived'?'已移回我的工程。':'工程已归档。').catch(e=>notify(e.message))),
+        button('删除','text-btn destructive',()=>remove(p,false)));
+      }
+      row.append(mark,info,actions);wrapper.append(row,versions);parent.append(wrapper);
     }
     if(list.length>visibleCount)parent.append(button('显示更多工程','outline-btn library-more',()=>{visibleCount+=40;rows();}));
   }
   async function refresh(){
-    const number=++revision;el('library-state').textContent='正在读取本机工程…';el('refresh-projects').disabled=true;
-    try{const data=await request('/api/projects?archived='+(archive?'1':'0'));if(number!==revision)return;items=data.projects || [];rows();}
-    catch(error){if(number===revision){items=[];el('project-list').replaceChildren();el('library-state').textContent=error.message;}}
-    finally{if(number===revision)el('refresh-projects').disabled=false;}
+    const seq=++revision;el('library-state').textContent='正在读取本机工程…';el('refresh-projects').disabled=true;
+    try{const data=await request('/api/projects?state='+section);if(seq!==revision)return;items=data.projects || [];rows();}
+    catch(e){if(seq===revision){items=[];el('project-list').replaceChildren();el('library-state').textContent=e.message;}}
+    finally{if(seq===revision)el('refresh-projects').disabled=false;}
   }
-  function filter(value){archive=value;visibleCount=40;el('projects-active').setAttribute('aria-pressed',String(!value));el('projects-archived').setAttribute('aria-pressed',String(value));refresh();}
+  function checkStatus(id){
+    const version=++acVersion;acId=id;checking=true;installInfo=null;statusError='';
+    request(endpoint(id)+'/ac-status').then(data=>{if(acVersion===version)installInfo=data;})
+      .catch(e=>{if(acVersion===version)statusError=e.message;})
+      .finally(()=>{if(acVersion===version){checking=false;paintAC();}});
+  }
   function paintAC(){
-    const p=current(),ready=p?.status==='ready',hasAC=Boolean(p?.has_ac||p?.files?.some(f=>f.format==='ac'));
+    const p=current(),ready=p?.status==='ready',hasAC=Boolean(p?.has_ac||p?.files?.some(f=>f.format==='ac')),show=ready&&hasAC;
     el('project-actions').hidden=!ready;
     el('reuse-project').hidden=!ready||!types[p?.request?.mode]||p.request.mode==='import';
     el('edit-plants').hidden=!ready||!p.files?.some(f=>f.format==='project');
-    for(const id of ['install-ac','open-ac','result-ac-config'])el(id).hidden=!ready||!hasAC;
-    if(ready&&hasAC&&!acInfo&&!acLookup){acLookup=request('/api/ac').then(data=>{acInfo=data;paintAC();}).catch(()=>{});}
-    const layouts=(p?.scene?.layouts || []).filter(n=>typeof n==='string'&&n);
-    const layoutSelect=el('ac-layout'),signature=[p?.id,...layouts].join('|');
-    if(layoutSelect.dataset.signature!==signature){
-      layoutSelect.dataset.signature=signature;layoutSelect.replaceChildren(...layouts.map(v=>new Option(v==='outbound'?'去程 A → B':v==='return'?'返程 B → A':v,v)));
-    }
-    el('ac-layout-row').hidden=!ready||!hasAC||layouts.length<2;
-    el('open-ac').textContent=acInfo?.launch_method==='content-manager'?'在 CM 打开练习':acInfo?.launch_method==='steam'?'通过 Steam 启动':'在 AC 中打开';
-    if(ready){
-      el('install-ac').disabled=inFlight.has(actionKey(p,'install-ac'));
-      el('open-ac').disabled=inFlight.has(actionKey(p,'open-ac'));
-      el('edit-plants').disabled=inFlight.has(actionKey(p,'edit-plants'));
-    }
-    const message=messages.get(p?.id);
-    el('ac-action-message').textContent=message?.text || '';el('ac-action-message').hidden=!message;el('ac-action-message').classList.toggle('error',!!message?.error);
+    el('install-ac').hidden=el('result-ac-config').hidden=!show;
+    if(show && acId!==projectId(p))checkStatus(projectId(p));
+    const layouts=(p?.scene?.layouts || []).filter(v=>typeof v==='string'&&v);
+    const select=el('ac-layout'),signature=[p?.id,...layouts].join('|');
+    if(select.dataset.signature!==signature){select.dataset.signature=signature;select.replaceChildren(...layouts.map(v=>new Option(v==='outbound'?'去程 A → B':v==='return'?'返程 B → A':v,v)));}
+    const installed=installInfo?.current===true;
+    el('ac-layout-row').hidden=!show||!installed||layouts.length<2;
+    const action=el('install-ac'),working=busy.has('ac-'+p?.id);
+    action.textContent=working?'处理中…':checking?'正在检查安装…':statusError?'重新检查安装':!installed?(installInfo?.installed?'更新游戏中的赛道':'安装到 Assetto Corsa'):
+      !installInfo?.can_launch?'已安装到游戏':installInfo.launch_method==='content-manager'?'在 CM 中练习':installInfo.launch_method==='steam'?'通过 Steam 启动':'打开驾驶练习';
+    action.disabled=working||checking||(installed&&!installInfo?.can_launch);el('edit-plants').disabled=busy.has('plants-'+p?.id);
+    const message=messages.get(p?.id),label=el('ac-action-message');
+    label.textContent=message?.text||statusError||(show&&installed&&!installInfo?.can_launch?'请在 Assetto Corsa 中选择这条赛道练习。':'');label.hidden=!label.textContent;label.classList.toggle('error',!!message?.error||!!statusError);
+  }
+  function scanText(text){el('scan-state').textContent=text;el('scan-state').hidden=!text;}
+  function scanUI(active){el('scan-ac').disabled=active;el('scan-stop').hidden=!active;el('scan-stop').disabled=!active;}
+  function renderScan(data,epoch){
+    if(epoch!==scanEpoch||!el('ac-dialog').open)return;
+    scan=data.id;const active=['queued','running','cancelling'].includes(data.status),choices=el('scan-candidates');choices.replaceChildren();scanUI(active);
+    for(const candidate of data.candidates||[]){const root=typeof candidate==='string'?candidate:candidate.root;if(!root)continue;
+      const item=button(root,'outline-btn',()=>{el('ac-root').value=root;el('ac-root').focus();});item.title='使用此目录';choices.append(item);}
+    scanText((data.message || (active?'正在搜索…':choices.childElementCount?'选择下面的游戏目录，再点击保存。':'未找到游戏，可手动填写目录。'))+(active&&data.scanned?' · 已检查 '+data.scanned+' 个目录':''));
+    if(!active){scan=null;return;}
+    scanTimer=setTimeout(async()=>{try{renderScan(await request('/api/ac/discover/'+encodeURIComponent(scan)),epoch);}catch(e){if(epoch===scanEpoch){scanUI(false);scanText(e.message);}}},900);
+  }
+  async function startScan(){
+    const epoch=++scanEpoch;clearTimeout(scanTimer);scanUI(true);scanText('正在搜索电脑上的游戏目录…');el('scan-candidates').replaceChildren();
+    try{const data=await post('/api/ac/discover',{});if(epoch!==scanEpoch){if(data.id&&data.status==='running')post('/api/ac/discover/'+encodeURIComponent(data.id)+'/cancel',{}).catch(()=>{});return;}renderScan(data,epoch);}
+    catch(e){if(epoch===scanEpoch){scanUI(false);scanText(e.message);}}
+  }
+  function stopScan(){
+    ++scanEpoch;clearTimeout(scanTimer);const id=scan;scan=null;scanUI(false);
+    if(id)post('/api/ac/discover/'+encodeURIComponent(id)+'/cancel',{}).catch(e=>scanText(e.message));scanText('已停止查找。');
   }
   async function config(){
     if(el('ac-dialog').open)return;
-    const turn=++acRevision;el('ac-config-message').hidden=true;el('ac-status').textContent='正在检查 AC 安装目录…';el('ac-root').value='';el('ac-dialog').showModal();
-    try{const data=await request('/api/ac');if(turn!==acRevision||!el('ac-dialog').open)return;acInfo=data;
-      el('ac-status').textContent=data.message || (data.available?'已识别游戏目录。':'请输入游戏安装目录。');
+    const seq=++configVersion;el('ac-config-message').hidden=true;el('ac-status').textContent='正在检查游戏目录…';el('ac-root').value='';scanText('');el('scan-candidates').replaceChildren();scanUI(false);el('ac-dialog').showModal();
+    try{const data=await request('/api/ac');if(seq!==configVersion||!el('ac-dialog').open)return;
+      el('ac-status').textContent=data.message || (data.available?'已识别游戏目录。':'请查找或填写游戏安装目录。');
       if(!el('ac-root').value)el('ac-root').value=data.root || '';
-    }catch(e){if(turn===acRevision)el('ac-status').textContent=e.message;}
+    }catch(e){if(seq===configVersion)el('ac-status').textContent=e.message;}
   }
-  async function acAction(verb) {
-    const p=current();if(!p||p.status!=='ready')return;
-    const key=actionKey(p,verb);if(inFlight.has(key))return;
-    inFlight.add(key);messages.set(p.id,{text:verb==='install-ac'?'正在安装赛道文件…':'正在打开赛道…'});paintAC();
-    try{
-      const info=acInfo || (acInfo=await request('/api/ac'));
-      if(!info.available){messages.set(p.id,{text:info.message || '请先设置 AC 游戏目录。'});await config();return;}
-      if(verb==='open-ac' && !info.can_launch){messages.set(p.id,{text:'未找到已注册的 Content Manager 或 Steam 启动入口。可安装赛道后从游戏进入练习。',error:true});return;}
-      const selected=el('ac-layout').value,body=verb==='open-ac'&&selected?{layout:selected}:{};
-      const result=await post(endpoint(p.id)+'/'+verb,body);
-      const text=result.message || (verb==='install-ac'?(result.status==='current'?'当前版本已安装。':'赛道已安装。'):'已打开赛道。');
-      messages.set(p.id,{text:text+(result.path?'  '+result.path:'')});
-    }catch(error){messages.set(p.id,{text:error.message,error:true});}
-    finally{inFlight.delete(key);paintAC();}
+  async function acAction(){
+    const p=current();if(!p||p.status!=='ready'||checking)return;
+    if(statusError||!installInfo){checkStatus(projectId(p));paintAC();return;}
+    if(!installInfo.available){await config();return;}
+    const key='ac-'+p.id;if(busy.has(key))return;busy.add(key);
+    const launch=installInfo.current===true;messages.set(p.id,{text:launch?'正在打开驾驶练习…':'正在安装赛道文件…'});paintAC();
+    try{const result=await post(endpoint(projectId(p))+'/'+(launch?'open-ac':'install-ac'),launch&&el('ac-layout').value?{layout:el('ac-layout').value}:{});
+      messages.set(p.id,{text:result.message || (launch?'已提交启动请求。':'赛道已安装。')});}
+    catch(e){messages.set(p.id,{text:e.message,error:true});}
+    finally{busy.delete(key);if(current()?.id===p.id)checkStatus(projectId(p));paintAC();}
   }
-  el('projects-active').onclick=()=>filter(false);el('projects-archived').onclick=()=>filter(true);el('refresh-projects').onclick=refresh;
-  el('project-search').oninput=()=>{visibleCount=40;rows();};
+  for(const [value,id] of Object.entries(tabIds))el(id).onclick=()=>{
+    section=value;visibleCount=40;for(const [k,tab] of Object.entries(tabIds))el(tab).setAttribute('aria-pressed',String(k===section));refresh();
+  };
+  el('refresh-projects').onclick=refresh;el('project-search').oninput=()=>{visibleCount=40;rows();};
+  el('remove-close').onclick=()=>el('remove-dialog').close();
+  el('remove-form').onsubmit=async e=>{
+    e.preventDefault();const {p,permanent}=removing;el('remove-confirm').disabled=true;
+    try{await change(p,permanent?'purge':'trash',{},permanent?'已永久删除工程。':'工程已移入回收站。');el('remove-dialog').close();}
+    catch(error){el('remove-message').hidden=false;el('remove-message').textContent=error.message;}finally{el('remove-confirm').disabled=false;}
+  };
   el('rename-close').onclick=()=>el('rename-dialog').close();
   el('rename-form').onsubmit=async e=>{
-    e.preventDefault();const p=renaming,name=el('rename-input').value.trim(),submit=e.submitter;if(!p||!name)return;submit.disabled=true;
-    try{const value=await post(endpoint(p.id)+'/rename',{name});changed({...p,...value,name:value.name || name});el('rename-dialog').close();await refresh();}
+    e.preventDefault();const name=el('rename-input').value.trim(),submit=e.submitter;if(!renaming||!name)return;submit.disabled=true;
+    try{await change(renaming,'rename',{name});el('rename-dialog').close();}
     catch(error){el('rename-message').hidden=false;el('rename-message').textContent=error.message;}finally{submit.disabled=false;}
   };
-  el('library-ac-config').onclick=config;el('result-ac-config').onclick=config;
-  el('ac-close').onclick=()=>el('ac-dialog').close();el('ac-dialog').onclose=()=>++acRevision;
+  el('library-ac-config').onclick=el('result-ac-config').onclick=config;
+  el('pick-ac').onclick=async()=>{const btn=el('pick-ac');btn.disabled=true;const version=configVersion;try{const data=await post('/api/ac/pick',{});if(version===configVersion&&data.root)el('ac-root').value=data.root;}catch(e){if(version===configVersion)scanText(e.message);}finally{btn.disabled=false;}};
+  el('scan-ac').onclick=startScan;el('scan-stop').onclick=stopScan;
+  el('ac-close').onclick=()=>el('ac-dialog').close();el('ac-dialog').onclose=()=>{++configVersion;stopScan();};
   el('ac-config-form').onsubmit=async e=>{
     e.preventDefault();const root=el('ac-root').value.trim(),submit=e.submitter;if(!root)return;submit.disabled=true;
-    try{const data=await post('/api/ac/config',{root});acInfo=data.available===undefined?await request('/api/ac'):data;
-      el('ac-dialog').close();notify(acInfo.message || '游戏目录已保存。');paintAC();}
+    try{const data=await post('/api/ac/config',{root});el('ac-dialog').close();notify(data.message || '游戏目录已保存。');acId=null;paintAC();}
     catch(error){el('ac-config-message').textContent=error.message;el('ac-config-message').hidden=false;}finally{submit.disabled=false;}
   };
-  el('install-ac').onclick=()=>acAction('install-ac');el('open-ac').onclick=()=>acAction('open-ac');
+  el('install-ac').onclick=acAction;
   el('reuse-project').onclick=()=>{const p=current();if(p?.request)reuse(p);};
   el('edit-plants').onclick=async()=>{
-    const p=current();if(!p)return;
-    const key=actionKey(p,'edit-plants');if(inFlight.has(key))return;inFlight.add(key);paintAC();
-    try {const {openPlantEditor}=await import('/assets/plant-editor.js');await openPlantEditor(p.id,{onSaved:(id,name)=>addVersion(id,name || p.name)});}
-    catch(error){messages.set(p.id,{text:error.message,error:true});}finally{inFlight.delete(key);paintAC();}
+    const p=current();if(!p)return;const key='plants-'+p.id;if(busy.has(key))return;busy.add(key);paintAC();
+    try{const {openPlantEditor}=await import('/assets/plant-editor.js');await openPlantEditor(projectId(p),{onSaved:(id,name)=>addVersion(id,name || p.name)});}
+    catch(error){messages.set(p.id,{text:error.message,error:true});}finally{busy.delete(key);paintAC();}
   };
-  return {refresh,paintAC};
+  window.addEventListener('focus',()=>{if(!el('results-view').hidden&&current()?.id&&!checking&&!busy.size){acId=null;paintAC();}});
+  return {refresh,paintAC,checkOnOpen(){acId=null;}};
 }

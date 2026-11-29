@@ -16,7 +16,7 @@ import zipfile
 
 from ..export import _staged_path, _track_id, export_ac, export_obj
 from ..geometry import Mesh, TrackModel
-from ..kn5 import MATERIALS
+from ..materials import MATERIALS, is_road
 from .fbx import export_fbx
 from .progress import checkpoint, section, update
 
@@ -405,7 +405,7 @@ def export_products(model: TrackModel, output_dir: Path, metadata: dict, *, trac
                 file = stage / f"{content_id}.twproj"
                 details = _save_project(model_record, metadata_data, file, step)
             elif fmt == "ac":
-                if not model.centerline or not any(m.material == "road" and m.triangles for m in model.meshes):
+                if not model.centerline or not any(is_road(m.material) and m.triangles for m in model.meshes):
                     result["skipped"][fmt] = "Assetto Corsa needs a driving route with road geometry"
                     continue
                 file = stage / f"{content_id}.zip"
@@ -416,7 +416,25 @@ def export_products(model: TrackModel, output_dir: Path, metadata: dict, *, trac
                     _zip_write(package, prefix + "ATTRIBUTION.txt", attribution_text.encode("utf-8"))
             elif fmt == "obj":
                 file = stage / f"{content_id}.obj"
-                details = export_obj(model, file, progress=step)
+                materials = metadata.get("scene", {}).get("surface_materials") if isinstance(metadata.get("scene"),dict) else None
+                details = export_obj(model, file, progress=step, material_library=True if materials else None)
+                files.extend(stage / name for name in details["companions"])
+                if details["companions"]:
+                    bundle = stage / f"{content_id}.obj.zip"
+                    members = [file.name, *details["companions"]]
+                    with zipfile.ZipFile(bundle, "w") as package:
+                        for member in members:
+                            info = zipfile.ZipInfo(member)
+                            info.external_attr = 0o644 << 16
+                            info.compress_type = zipfile.ZIP_DEFLATED
+                            info._compresslevel = 5
+                            with (stage/member).open("rb") as source, package.open(info,"w") as destination:
+                                for block in iter(lambda: source.read(1024*1024),b""):
+                                    checkpoint(progress)
+                                    destination.write(block)
+                    files.append(bundle)
+                    result["obj_bundle"] = {"path": str(directory / bundle.name),
+                                            "format": "obj_bundle", "files": members}
             else:
                 file = stage / f"{content_id}.fbx"
                 details = export_fbx(model, file, progress=step)

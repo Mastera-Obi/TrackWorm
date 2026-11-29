@@ -2,6 +2,7 @@ from contextlib import closing, contextmanager
 import http.client
 import json
 from pathlib import Path
+from struct import pack_into
 from tempfile import TemporaryDirectory
 from threading import Thread
 from time import monotonic, sleep
@@ -56,6 +57,17 @@ def complete(call, ident):
     raise AssertionError("Build did not finish")
 
 
+def write_stub_game_executable(folder):
+    # Inert PE32+ fixture with one declared section and no instructions or entry point.
+    contents = bytearray(512)
+    contents[:2] = b"MZ"
+    pack_into("<I", contents, 60, 128)
+    pack_into("<4sHHIIIHH", contents, 128, b"PE\0\0", 0x8664, 1, 0, 0, 0, 240, 0x22)
+    pack_into("<H", contents, 152, 0x20b)
+    contents[392:398] = b".rdata"
+    (folder / "acs.exe").write_bytes(contents)
+
+
 class ProjectsAndPlants(unittest.TestCase):
     def test_library_editor_versions_download_and_restart_without_network(self):
         with (
@@ -93,7 +105,7 @@ class ProjectsAndPlants(unittest.TestCase):
                 self.assertNotEqual(preview, call("GET", api + "/preview"))
                 call("POST", api + "/plants/preview", {"add": [{**add, "x": 1e7}]}, 400)
                 call("POST", api + "/plants/preview", {"remove": [-1]}, 400)
-                new = call("POST", api + "/plants/save", change, 202)["id"]
+                new = call("POST", api + "/plants/save", {**change, "save_as": True}, 202)["id"]
                 complete(call, new)
                 self.assertEqual(original, call("GET", api + "/files/project"))
                 self.assertEqual(preview, call("GET", f"/api/projects/{new}/preview"))
@@ -131,7 +143,7 @@ class ProjectsAndPlants(unittest.TestCase):
             game = root / "AC"
             tracks = game / "content/tracks"
             tracks.mkdir(parents=True)
-            (game / "acs.exe").touch()
+            write_stub_game_executable(game)
             (game / "content/cars/abarth500").mkdir(parents=True)
             link = ACLink(root / "settings.json")
             package = root / "trip.zip"

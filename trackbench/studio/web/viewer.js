@@ -2,7 +2,7 @@ const MAX_BYTES = 128 * 1024 * 1024;
 const HEADER_BYTES = 48;
 const BATCH_BYTES = 12;
 const VERTEX_BYTES = 24;
-const MATERIAL_COUNT = 6;
+const MATERIAL_COUNT = 10;
 const MAGIC = [84, 87, 66, 86, 73, 69, 87, 1];
 const FOV = Math.PI / 4;
 const TAN_HALF_FOV = Math.tan(FOV / 2);
@@ -36,7 +36,7 @@ out vec4 pixel;
 void main() {
     vec3 normal = normalize(surfaceNormal + vec3(0.0, 0.00001, 0.0));
     float light = 0.51 + 0.67 * max(0.0, dot(normal, lightDirection));
-    float relief = material == 0 ? mix(0.78, 1.24, terrainHeight) : 1.0;
+    float relief = (material == 0 || material == 8 || material == 9) ? mix(0.78, 1.24, terrainHeight) : 1.0;
     pixel = vec4(clamp(surfaceColor * light * relief, 0.0, 1.0), 1.0);
 }
 `;
@@ -227,7 +227,7 @@ function canvasPainter(canvas, scene) {
             const points = vertexIndices.map(vertex => scene.vertices.subarray(vertex, vertex + 3));
             const normal = scene.vertices.subarray(vertexIndices[0] + 3, vertexIndices[0] + 6);
             const light = 0.51 + 0.67 * Math.max(0, dot(normal, LIGHT_DIRECTION));
-            const relief = batch.material === 0 ? 0.78 + 0.46 * ((points[0][1] - scene.low[1]) / span) : 1;
+            const relief = [0, 8, 9].includes(batch.material) ? 0.78 + 0.46 * ((points[0][1] - scene.low[1]) / span) : 1;
             const rgb = batch.color.map(color => Math.round(255 * clamp(color * light * relief, 0, 1)));
             faces.push({points, color: "rgb(" + rgb.join(",") + ")", screen: new Float32Array(6), depth: 0});
         }
@@ -332,13 +332,13 @@ function connectCanvas(canvas, scene) {
         invalidate();
     }
 
-    function focusPlant(x, z, height, crownRadius) {
+    function focusPlant(x, z, height, crownRadius, elevation) {
         if (![x, z, height, crownRadius].every(Number.isFinite) || height <= 0 || crownRadius <= 0) return false;
         const trunks = scene.batches.find(batch => batch.material === 5);
-        if (!trunks) return false;
-        let base = Infinity;
+        if (!trunks && !Number.isFinite(elevation)) return false;
+        let base = Number.isFinite(elevation) ? elevation : Infinity;
         const threshold = Math.max(.75, height * .045);
-        for (let i = trunks.first; i < trunks.first + trunks.count; i++) {
+        for (let i = trunks?.first || 0; !Number.isFinite(elevation) && trunks && i < trunks.first + trunks.count; i++) {
             const offset = scene.indices[i] * 6;
             if (Math.abs(scene.vertices[offset] - x) > threshold || Math.abs(scene.vertices[offset + 2] - z) > threshold) continue;
             base = Math.min(base, scene.vertices[offset + 1]);
@@ -455,7 +455,7 @@ export async function showPreview(canvas, url) {
     let handle;
     const session = {
         reset() { handle?.reset(); },
-        focusPlant(x,z,height,radius) { return handle?.focusPlant(x,z,height,radius) || false; },
+        focusPlant(x,z,height,radius,y) { return handle?.focusPlant(x,z,height,radius,y) || false; },
         get renderer() { return handle?.renderer; },
         dispose() {
             abort.abort();

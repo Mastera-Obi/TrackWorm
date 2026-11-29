@@ -1,3 +1,4 @@
+import {forestControls} from './settings.js';
 import {showPreview} from './viewer.js';
 
 const rootPath=id=>'/api/projects/'+encodeURIComponent(id)+'/plants';
@@ -28,13 +29,16 @@ function makeGround(grid) {
 }
 function markup(){
   const dlg=document.createElement('dialog');dlg.className='pe-editor';dlg.setAttribute('aria-label','本地植被编辑');
-  dlg.innerHTML='<div class="pe-shell"><header class="pe-head"><div><h2>本地植被编辑</h2><p data-pe="summary">正在读取工程地形与植被…</p></div><button data-pe="close" class="pe-button">关闭</button></header>'+
-    '<div class="pe-content"><aside class="pe-controls"><h3>编辑工具</h3><div class="pe-tools"><button data-mode="plant" class="pe-button">种植</button><button data-mode="erase" class="pe-button">移除</button><button data-mode="select" class="pe-button">选树</button><button data-mode="pan" class="pe-button">平移</button></div>'+
-    '<label class="pe-label">植被素材库<select data-pe="species"></select></label><figure class="pe-specimen"><canvas data-pe="specimen" width="340" height="230" aria-label="所选品种树形参考图"></canvas><figcaption><b data-pe="specimen-name"></b><span>树形参考</span></figcaption></figure><div class="pe-swatch"><b data-pe="swatch"></b><span data-pe="dimensions"></span></div><label class="pe-label">大小 <output data-pe="scale-label">1.0 ×</output><input data-pe="scale" type="range" step=".1" min=".5" max="2" value="1"></label>'+
-    '<button data-pe="undo" class="pe-button" disabled>撤销上一步</button><p data-pe="hint" class="pe-note"></p></aside>'+
-    '<section class="pe-panel"><div class="pe-panel-head"><h3>俯视编辑</h3><div><button data-pe="zoom-out" title="缩小俯视图" aria-label="缩小俯视图">−</button><button data-pe="zoom-in" title="放大俯视图" aria-label="放大俯视图">＋</button><button data-pe="fit">全图</button></div></div><canvas data-pe="plan" tabindex="0" aria-label="点击种植或删除植被的俯视图"></canvas><div class="pe-panel-foot"><span data-pe="position">局部坐标 · 米</span><span data-pe="zoom">100%</span></div></section>'+
-    '<section class="pe-panel pe-model"><div class="pe-panel-head"><h3>三维预览</h3><div><button data-pe="focus" disabled>聚焦选中植被</button><button data-pe="reset">全景</button></div></div><canvas data-pe="model" aria-label="当前植被修改的真实三维模型"></canvas><div class="pe-panel-foot" data-pe="preview-status" role="status">等待模型数据</div></section></div>'+
-    '<footer class="pe-foot"><div><strong data-pe="changes">尚无修改</strong><p data-pe="feedback" role="status"></p></div><div class="pe-footer-actions"><div data-pe="discard" hidden><span>放弃未保存的修改？</span><button data-pe="keep" class="pe-button">继续编辑</button><button data-pe="discard-now" class="pe-button">放弃并关闭</button></div><label>新版本名称<input data-pe="name" maxlength="160" placeholder="自动命名"></label><button data-pe="save" class="pe-primary" disabled>保存为新版本</button></div></footer></div>';
+  dlg.innerHTML=`<div class="pe-shell">
+    <header class="pe-head"><div><h2>编辑植被</h2><p data-pe="summary" role="status">正在读取工程…</p></div><button data-pe="close" class="pe-button">关闭</button></header>
+    <div class="pe-content"><aside class="pe-controls"><h3>批量布置</h3><div data-pe="forest" class="forest-fields"></div><button data-pe="scatter" class="pe-primary" disabled>重新布置自动植被</button><p class="pe-note">手动种植的树会保留。</p>
+    <details data-pe="advanced"><summary>单株编辑</summary><div class="pe-tools"><button data-mode="select" class="pe-button">选树</button><button data-mode="plant" class="pe-button">种植</button><button data-mode="erase" class="pe-button">移除</button><button data-mode="pan" class="pe-button">平移</button></div>
+    <label class="pe-label">种植品种<select data-pe="species"></select></label><label class="pe-label">大小 <output data-pe="scale-label">1.0 ×</output><input data-pe="scale" type="range" step=".1" min=".5" max="2" value="1"></label><p data-pe="hint" class="pe-note"></p></details>
+    <figure class="pe-specimen"><canvas data-pe="specimen" width="340" height="230" aria-label="所选品种树形参考图"></canvas><figcaption><b data-pe="specimen-name"></b><span>树形参考</span></figcaption></figure><div class="pe-swatch"><b data-pe="swatch"></b><span data-pe="dimensions"></span></div>
+    <button data-pe="undo" class="pe-button" disabled>撤销上一步</button></aside>
+    <section class="pe-panel"><div class="pe-panel-head"><h3>俯视编辑</h3><div><button data-pe="zoom-out" aria-label="缩小俯视图">−</button><button data-pe="zoom-in" aria-label="放大俯视图">＋</button><button data-pe="fit">全图</button></div></div><canvas data-pe="plan" tabindex="0" aria-label="点击选树，拖动平移，滚轮缩放"></canvas><div class="pe-panel-foot"><span data-pe="position">局部坐标 · 米</span><span data-pe="zoom">100%</span></div></section>
+    <section class="pe-panel pe-model"><div class="pe-panel-head"><h3>三维预览</h3><div><button data-pe="reset" aria-pressed="true">全景</button><button data-pe="focus" aria-pressed="false" disabled>树木近景</button></div></div><canvas data-pe="model" aria-label="当前植被修改的三维模型"></canvas><div class="pe-panel-foot" data-pe="preview-status" role="status">等待模型数据</div></section></div>
+    <footer class="pe-foot"><div><strong data-pe="changes">尚无修改</strong><p data-pe="feedback" role="status"></p></div><div class="pe-footer-actions"><div data-pe="discard" hidden><span>放弃未保存的修改？</span><button data-pe="keep" class="pe-button">继续编辑</button><button data-pe="discard-now" class="pe-button">放弃并关闭</button></div><label class="copy-check"><input data-pe="copy" type="checkbox">另存为独立工程</label><label data-pe="name-label" hidden>新工程名<input data-pe="name" maxlength="160" placeholder="自动命名"></label><button data-pe="save" class="pe-primary" disabled>保存到当前工程</button></div></footer></div>`;
   document.body.append(dlg);return dlg;
 }
 export async function openPlantEditor(id,{onSaved}={}) {
@@ -45,8 +49,9 @@ export async function openPlantEditor(id,{onSaved}={}) {
   const mainAbort=new AbortController();let viewAbort,viewHandle,previewTimer,drawingFrame=0,version=0,closed=false,saving=false;
   let scene,ground,world,roadPath,palette=new Map(),original=new Map(),removed=new Set(),added=new Map(),history=[],serial=0;
   let mode='pan',pointer=null,zoom=1,center=[0,0],scale=1,selected=null,zoomMin=.25;
-  let wantsFocus=false;
-  const dirty=()=>added.size>0||removed.size>0;
+  let wantsFocus=false,scatter=null,scattering=false;
+  const forest=forestControls(get('forest'),'editor');
+  const dirty=()=>!!scatter||added.size>0||removed.size>0;
   function specimen(entry){
     const canvas=get('specimen'),g=canvas.getContext('2d'),W=canvas.width,H=canvas.height;
     g.clearRect(0,0,W,H);g.fillStyle='#e9efe2';g.fillRect(0,0,W,H);
@@ -70,7 +75,7 @@ export async function openPlantEditor(id,{onSaved}={}) {
     specimen(entry);
   }
   function report(text,error=false){get('feedback').textContent=text;get('feedback').classList.toggle('pe-error',error);}
-  function payload(){return {remove:[...removed],add:[...added.values()].map(({x,z,species,scale})=>({x,z,species,scale}))};}
+  function payload(){return {...(scatter?{scatter}:{}),remove:[...removed],add:[...added.values()].map(({x,z,species,scale})=>({x,z,species,scale}))};}
   const options=(body,signal)=>({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal});
   function stop(){
     closed=true;mainAbort.abort();viewAbort?.abort();viewHandle?.dispose();viewHandle=null;clearTimeout(previewTimer);cancelAnimationFrame(drawingFrame);observer.disconnect();++version;
@@ -78,8 +83,10 @@ export async function openPlantEditor(id,{onSaved}={}) {
   }
   function close(){if(saving)return;if(dirty()){get('discard').hidden=false;get('keep').focus();}else stop();}
   function updateChanges() {
-    get('undo').disabled=!history.length || saving;get('save').disabled=!dirty()||saving;
-    get('changes').textContent=dirty()?'新增 '+count(added.size)+' 棵 · 移除 '+count(removed.size)+' 棵':'尚无修改';
+    get('undo').disabled=!history.length || saving||scattering;get('save').disabled=!dirty()||saving||scattering;
+    get('scatter').disabled=!scene?.can_plant||scattering||saving;get('scatter').textContent=scattering?'正在布置…':'重新布置自动植被';
+    get('changes').textContent=dirty()?[scatter?'已重新布置自动植被':'',added.size?'手动新增 '+count(added.size)+' 棵':'',removed.size?'移除 '+count(removed.size)+' 棵':''].filter(Boolean).join(' · '):'尚无修改';
+    get('focus').disabled=original.size-removed.size+added.size===0;
     get('summary').textContent='当前植被 '+count(original.size-removed.size+added.size)+' 棵';
   }
   function setMode(value){
@@ -113,7 +120,8 @@ export async function openPlantEditor(id,{onSaved}={}) {
       if(p.x<nw[0]-25||p.x>se[0]+25||p.z<nw[1]-25||p.z>se[1]+25)return;
       const spec=palette.get(p.species),r=Math.max(2.2/scale,(spec?.radius || 1.8)*(p.scale || 1));
       ctx.fillStyle=spec?.color || '#436d4b';ctx.beginPath();ctx.arc(p.x,p.z,r,0,2*Math.PI);ctx.fill();
-      if(added.has(key)||key===selected){ctx.strokeStyle='#e4f3ac';ctx.lineWidth=1/scale;ctx.stroke();}
+      if(added.has(key)||key===selected){ctx.strokeStyle='#e4f3ac';ctx.lineWidth=1/scale;ctx.stroke();
+        if(key===selected){ctx.beginPath();ctx.arc(p.x,p.z,Math.max(r+3/scale,9/scale),0,Math.PI*2);ctx.strokeStyle='#ffe89b';ctx.lineWidth=2/scale;ctx.stroke();}}
     });
     get('zoom').textContent=Math.round(zoom*100)+'%';
   }
@@ -121,13 +129,16 @@ export async function openPlantEditor(id,{onSaved}={}) {
   function nearest(x,z){
     let result=null,min=Infinity;
     eachPlant((key,p)=>{const d=Math.hypot(x-p.x,z-p.z),r=(palette.get(p.species)?.radius || 2)*(p.scale || 1);
-      if(d<=Math.max(9/scale,r)&&d<min){result=key;min=d;}});
+      if(d<=Math.max((matchMedia('(pointer:coarse)').matches?26:18)/scale,r)&&d<min){result=key;min=d;}});
     return result;
   }
   function focusSelected(){
+    if(selected===null){let best=Infinity;eachPlant((k,p)=>{const d=Math.hypot(p.x-center[0],p.z-center[1]);if(d<best){best=d;selected=k;}});}
     const plant=added.get(selected) || original.get(selected),s=plant && palette.get(plant.species);
     if(!plant||!s)return;
-    wantsFocus=true;const ok=viewHandle?.focusPlant(plant.x,plant.z,s.height*(plant.scale || 1),s.radius*(plant.scale || 1));
+    wantsFocus=true;get('focus').setAttribute('aria-pressed','true');get('reset').setAttribute('aria-pressed','false');
+    get('species').value=plant.species;speciesInfo();requestPaint();
+    const ok=viewHandle?.focusPlant(plant.x,plant.z,s.height*(plant.scale || 1),s.radius*(plant.scale || 1),plant.y);
     if(ok)get('preview-status').textContent='已聚焦 '+s.name+' · 拖动环绕，点击「全景」复位';
     else get('preview-status').textContent='当前植被网格就绪后自动聚焦。';
   }
@@ -149,8 +160,8 @@ export async function openPlantEditor(id,{onSaved}={}) {
     clearTimeout(previewTimer);get('preview-status').textContent='修改待更新…';previewTimer=setTimeout(preview,420);
   }
   function edit(x,z){
-    if(!scene||saving||mode==='pan')return;
-    if(mode==='select'){selected=nearest(x,z);get('focus').disabled=selected===null;
+    if(!scene||saving||scattering||mode==='pan')return;
+    if(mode==='select'){selected=nearest(x,z);
       if(selected!==null)focusSelected();else report('此处没有可选的植被。');requestPaint();return;}
     if(mode==='plant'){
       if(!scene.can_plant || x<world[0]||x>world[2]||z<world[1]||z>world[3]){report('请在可种植的地形范围内点选。',true);return;}
@@ -167,10 +178,22 @@ export async function openPlantEditor(id,{onSaved}={}) {
     changed();
   }
   function undo(){
-    if(saving)return;const op=history.pop();if(!op)return;
+    if(saving||scattering)return;const op=history.pop();if(!op)return;
+    if(op.type==='scatter'){original=op.original;removed=op.removed;scatter=op.rule;forest.restore(scatter || scene.scatter);selected=null;changed();return;}
     if(op.type==='add')added.delete(op.key);else if(op.type==='erase-added')added.set(op.key,op.p);else removed.delete(op.key);
     selected=null;changed();
   }
+  async function redistribute(){
+    if(!scene?.can_plant||scattering||saving)return;
+    const rule=forest.read(),previous={type:'scatter',original,removed,rule:scatter};
+    scattering=true;updateChanges();report('正在生成植被分布…');
+    try{const response=await checked(rootPath(id)+'/distribute',options({scatter:rule},mainAbort.signal)),data=await response.json();if(closed)return;
+      history.push(previous);original=new Map(data.plants.map(p=>[p.id,p]));removed=new Set([...previous.removed].filter(k=>previous.original.get(k)?.source==='manual'&&original.has(k)));
+      scatter=rule;selected=null;wantsFocus=false;setCameraMode(false);changed();
+    }catch(e){if(!closed)report(e.message,true);}finally{scattering=false;if(!closed)updateChanges();}
+  }
+  function setCameraMode(near){get('focus').setAttribute('aria-pressed',String(near));get('reset').setAttribute('aria-pressed',String(!near));}
+  get('scatter').onclick=redistribute;get('copy').onchange=()=>{get('name-label').hidden=!get('copy').checked;get('save').textContent=get('copy').checked?'另存为新工程':'保存到当前工程';};
   const observer=new ResizeObserver(requestPaint);observer.observe(plan);
   plan.addEventListener('pointerdown',e=>{if(!scene||e.button!==0||!e.isPrimary)return;e.preventDefault();plan.focus();pointer={id:e.pointerId,x:e.clientX,y:e.clientY,cx:center[0],cz:center[1],drag:false};plan.setPointerCapture(e.pointerId);});
   plan.addEventListener('pointermove',e=>{
@@ -184,12 +207,12 @@ export async function openPlantEditor(id,{onSaved}={}) {
   dlg.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'&&e.target.tagName!=='INPUT'){e.preventDefault();undo();}});
   dlg.addEventListener('cancel',e=>{e.preventDefault();close();});get('close').onclick=close;get('keep').onclick=()=>get('discard').hidden=true;get('discard-now').onclick=stop;
   get('fit').onclick=fit;get('zoom-in').onclick=()=>zoomAt(1.5);get('zoom-out').onclick=()=>zoomAt(1/1.5);
-  get('reset').onclick=()=>{wantsFocus=false;viewHandle?.reset();get('preview-status').textContent='全景 · 拖动旋转，滚轮缩放';};get('focus').onclick=focusSelected;
+  get('reset').onclick=()=>{wantsFocus=false;setCameraMode(false);viewHandle?.reset();get('preview-status').textContent='全景 · 拖动旋转，滚轮缩放';};get('focus').onclick=focusSelected;
   get('undo').onclick=undo;get('scale').oninput=speciesInfo;get('species').onchange=speciesInfo;
   for(const control of dlg.querySelectorAll('[data-mode]'))control.onclick=()=>setMode(control.dataset.mode);
   get('save').onclick=async()=>{
-    if(!dirty()||saving)return;saving=true;updateChanges();report('正在提交新版本…');
-    try{const data=payload(),name=get('name').value.trim();if(name)data.name=name;
+    if(!dirty()||saving||scattering)return;saving=true;updateChanges();report('正在保存工程修改…');
+    try{const data=payload(),name=get('name').value.trim();data.save_as=get('copy').checked;if(scene.revision_token&&!data.save_as)data.revision_token=scene.revision_token;if(data.save_as&&name)data.name=name;
       const response=await checked(rootPath(id)+'/save',options(data,mainAbort.signal)),job=await response.json();
       if(!job.id)throw new Error('服务未返回新版本任务。');stop();onSaved?.(job.id,job.name);
     }catch(e){if(!closed){report(e.message,true);saving=false;updateChanges();}}
@@ -200,9 +223,9 @@ export async function openPlantEditor(id,{onSaved}={}) {
     palette=new Map((scene.palette || []).map(s=>[s.id,s]));original=new Map((scene.plants || []).map(p=>[p.id,p]));
     ground=makeGround(scene.terrain);roadPath=new Path2D();for(const line of scene.roads || []){if(!line?.length)continue;roadPath.moveTo(...line[0]);for(const p of line.slice(1))roadPath.lineTo(...p);}
     for(const s of palette.values())get('species').add(new Option(s.name || s.id,s.id));
-    speciesInfo();
+    forest.restore(scene.scatter);speciesInfo();
     dlg.querySelector('[data-mode="plant"]').disabled=!scene.can_plant||!palette.size;
-    get('species').disabled=!scene.can_plant;get('scale').disabled=!scene.can_plant;setMode(scene.can_plant&&palette.size?'plant':original.size?'erase':'pan');
+    get('species').disabled=!scene.can_plant;get('scale').disabled=!scene.can_plant;setMode('select');
     if(!scene.can_plant)report('此工程没有可种植的地形。');fit();updateChanges();preview();
   }catch(e){if(!closed){get('summary').textContent='植被数据未载入';report(e.message,true);}}
 }

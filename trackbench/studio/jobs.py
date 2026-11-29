@@ -33,6 +33,7 @@ class JobResult:
     preview_error: str | None = None
     profile: list = field(default_factory=list)
     profile_reference: str | None = None
+    companions: tuple[str, ...] = ()
 
 
 @dataclass
@@ -55,10 +56,13 @@ class _Job:
     geometry: dict = field(default_factory=dict)
     geometry_revision: int = 0
     stop: Event = field(default_factory=Event)
+    project_id: str | None = None
+    expected: str | None = None
 
     def snapshot(self):
         elapsed = 0 if self.started is None else (self.finished or monotonic()) - self.started
         record = {"id": self.id, "name": self.name, "status": self.status,
+                  "project_id": self.project_id or self.id,
                   "stage": self.stage, "files": self.files[:], "progress": self.progress,
                   "geometry_revision": self.geometry_revision,
                   "elapsed_s": round(elapsed, 3),
@@ -100,7 +104,7 @@ class Jobs:
         self._worker = Thread(target=self._work, name="TrackWorkbench studio builder", daemon=True)
         self._worker.start()
 
-    def submit(self, name, runner, *, request=None, cleanup=None):
+    def submit(self, name, runner, *, request=None, cleanup=None, target=None, expected=None):
         with self._changed:
             if self._closed:
                 raise RequestError(503, "工作台正在关闭。")
@@ -113,6 +117,7 @@ class Jobs:
                         break
             identifier = uuid4().hex
             job = _Job(identifier, name, self.output / identifier, runner, deepcopy(request), cleanup)
+            job.project_id, job.expected = target, expected
             self._jobs[identifier] = job
             self._queue.append(job)
             self._changed.notify()
@@ -218,7 +223,11 @@ class Jobs:
             with self.library.scan_lock:
                 directory.rename(job.directory)
                 try:
-                    self.library.save(job.id, job.name, job.directory, result, job.request)
+                    if job.project_id:
+                        self.library.save(job.id,job.name,job.directory,result,job.request,
+                                          target=job.project_id,expected=job.expected)
+                    else:
+                        self.library.save(job.id, job.name, job.directory, result, job.request)
                 except BaseException:
                     job.directory.rename(directory)
                     raise

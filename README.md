@@ -1,11 +1,11 @@
-# 赛道工作台 0.4.0-beta.1
+# 赛道工作台 0.5.0-beta.1
 
 在地图上搜索地点、点选 A/B 或框选一片区域，一键生成 Assetto Corsa 赛道、可编辑的道路和山体。可选择是否生成植被、路侧护栏、步道和地形。
 
 ## Windows 程序与安装
 
-- 双击 `TrackWorkbench-0.4.0-beta.1.exe` 打开地图。Windows x64 程序内置 Python、地图前端资源和梧桐山样区。在有 WebView2 的 Windows 上使用独立窗口，有 Edge 或 Chrome 也可以运行。
-- `TrackWorkbench-0.4.0-beta.1-Setup.exe` 安装到当前用户的应用目录。使用开始菜单打开或卸载。
+- 双击 **TrackWorkbench-0.5.0-beta.1.exe**。首次进入可选「简明模式」或「硬核模式」。「模式与外观」可随时切换模式、浅色、深色或跟随系统。Windows x64 程序内置 Python、地图前端和梧桐山样区，使用 WebView2、Edge 或 Chrome 显示工作台。
+- **TrackWorkbench-0.5.0-beta.1-Setup.exe** 安装到当前用户的应用目录。使用开始菜单打开或卸载。
 - `--core --help` 查看地图后端命令，`--classic` 打开旧版离线路线编辑器，`--licenses` 查看许可。
 
 重建可执行程序使用 Python 3.12 x64、Windows .NET Framework 编译器与固定版本的 WebView2 SDK。安装 `requirements-build.txt` 后执行 `scripts/build-windows.ps1 -Python .\.venv\Scripts\python.exe`。脚本自动下载并校验窗口 SDK。追加 `-InstallerCompiler <ISCC.exe 路径>` 可用 Inno Setup 6.7.0 同时构建安装程序。`scripts/package-source.py` 可重建完整源码 ZIP，分发包已含 GEOS 和 Leaflet 上游源码。
@@ -14,10 +14,18 @@
 
 1. **选路线。** 在地图上依次点击起点和终点，也可在左侧输入地名或 WGS 84 纬度、经度。点选候选后可拖动 A/B 标记微调。选择「独立计算返程」可生成双布局。
 2. **选范围。** 切换「区域路网」，在地图上按住拖出矩形。拖动角点继续调整，也可在左侧编辑四个边界。框内的机动车道和选中的步道按边界裁切。「纯地形」只生成山体及选中的植被。
-3. **选模型内容。** 「生成植被」按地形面和路面净空摆放树干、树冠。「生成路侧护栏」沿机动车道路两侧布置，在交叉口留出道路，跳过地下道路。两项默认关闭，均属于规则生成的物件。展开「构建参数」可修改路宽、道路采样、地形采样及工程名。
+3. **选路面、地表和建模精度。** 默认使用水平路面，护栏与道路同高程延伸，周围保留山体起伏。需要山路纵坡时可选平顺纵坡。路面可选沥青、混凝土和碎石，地表可选草地、泥土和岩石。精度滑块提供快速、均衡、精细和超精细四档，也可手动设置道路及地形网格间距。植被密度可从 0 调到 100%，支持沿路为主、近远均衡和全区均匀三种分布。
 4. **生成与导出。** 点击「生成赛道」或「生成地形」。构建视图按实际任务显示路线、选区、高程和模型的生成进度，可以取消或返回地图。默认保存工程和可驾驶赛道的 AC 安装包，OBJ 和 FBX 可按需勾选。结果页可旋转缩放 3D 模型、查看道路纵剖面并下载文件。默认输出位于「文档」下的 `TrackWorkbench/Projects`。
-5. **继续编辑。** 工程库可保存地图选点与参数草稿，打开已完成的工程，搜索、重命名、归档或恢复。打开有地形的工程后进入植被编辑，在俯视图选择树种、大小和落点，可删除原有的程序植被、撤销操作并检查实际三维效果。保存时生成一个新版本，保留原工程和来源数据。五种树和三种灌木由程序生成几何；三维编辑可离线使用。
-6. **进入游戏。** 在结果页点击安装，程序会检测 Steam 里的 Assetto Corsa，也可手动设置其安装目录。同名赛道已有其他内容时使用独立目录。再次安装同一版会核对文件。「打开游戏」可在 Content Manager 中打开带当前赛道的练习预设；使用 Steam 启动时在游戏里选择已安装赛道。
+5. **继续编辑。** 在本地植被编辑器拖动密度滑块即可整片重铺，也可点选植被、近看、删除或撤销。保存更新当前工程，勾选「另存」可建立副本。工程库支持搜索、归档、移入回收站、恢复与永久删除。旧版连续植被修订可在历史版本中展开。
+6. **进入游戏。** 确认模型后点击「安装到 AC」，安装完成即可在 Content Manager 打开当前赛道练习。没有 CM 时可通过 Steam 打开游戏。游戏设置提供 Steam 游戏库识别、所有已挂载本机磁盘检索与手动选目录。再次安装时校验已安装的生成文件，保留用户自有赛道和修改。
+
+## 硬核工具和 AI
+
+打开「硬核工具」可以编辑 JSON 配方，或用代码调整当前地图参数、验证并提交真实构建。代码支持变量、运算、列表、字典、字段赋值和最终的 build()。Skill 中附有能直接使用的示例。
+
+在 AI 面板选服务商，填写自己的密钥，测试连接后输入操作要求。预设含 DeepSeek、通义千问、OpenAI、Google Gemini，并可填写本机模型或其他兼容接口的地址和模型名。通义千问用户可把地址换为百炼控制台显示的工作空间专属端点。默认只在当前会话使用密钥，勾选记住后由当前 Windows 用户的 DPAPI 加密保存。服务费用依照所用账户的服务商规则。 [DeepSeek](https://api-docs.deepseek.com/) · [通义千问](https://www.alibabacloud.com/help/zh/model-studio/compatibility-of-openai-with-dashscope) · [OpenAI](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) · [Google Gemini](https://ai.google.dev/gemini-api/docs/openai)
+
+模型收到当前配方、操作要求及手动勾选的工作文件摘录。它可分析结果、编写工程笔记或配方、保存草稿、更新赛道、批量重铺植被。展开待应用的操作可查看文件名、内容和参数，点击「确认应用到本机」生效。Windows 工作文件位于「文档/TrackWorkbench/Projects/工程编号/workspace」。独立源码及程序均附有可复制的 [操作 Skill](trackbench/studio/data/skills/track-workbench/SKILL.md) 和 [系统提示词](trackbench/studio/data/skills/track-workbench/system-prompt.md)。可运行程序的 --studio-server 参数查看本次服务地址。
 
 深圳梧桐山随包内置 232 条 OSM 道路、同区高程格网和地形晕渲，可断网试跑。平移到其他地区会按视口请求在线底图。地名搜索先查本地数据，再调用 Photon。在线点到点驾驶路线可用 FOSSGIS 的 OSRM 汽车路由，支持独立返程，记录实际服务、吸附偏移和几何出处。框选路网读取带节点引用的 Overpass 数据；服务遇到超时或 502 会尝试覆盖该地区的独立服务器。之前成功读取的路网范围可服务其内的小选框。Mapzen Terrain Tiles 提供高程。新的联网区域需要相应服务可用，较大范围可导入本地 OSM 和高程。地图提供地形晕渲和 OSM 标准底图。
 

@@ -1,10 +1,14 @@
 """Deterministic optional track furniture in local metric coordinates."""
 
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
+from dataclasses import dataclass
 from math import ceil, cos, floor, hypot, pi, sin, sqrt
 import random
 
-from shapely.geometry import LineString, Point
+from shapely import coverage_union_all
+from shapely.errors import GEOSException
+from shapely.geometry import LineString, Point, Polygon, box
+from shapely.geometry.polygon import orient
 from shapely.ops import linemerge, unary_union
 from shapely.prepared import prep
 
@@ -65,52 +69,236 @@ class GroundTriangles:
         return None
 
 
-def _tree(crowns, trunks, x, y, z, rng):
-    height, radius = rng.uniform(5.2, 10.1), rng.uniform(1.55, 3.1)
+# Height, crown radius, ring heights and ring radii for the eight editable silhouettes.
+SPECIES = {
+    "broadleaf": ("阔叶乔木", "#487858", 8.2, 2.9, (.34, .62, .84, .58, .78)),
+    "birch": ("白桦", "#91a766", 9.5, 2.0, (.35, .61, .85, .47, .61)),
+    "poplar": ("塔形杨", "#769560", 10.2, 1.65, (.22, .57, .86, .46, .55)),
+    "pine": ("山地松", "#3f705a", 8.5, 2.65, (.18, .32, .62, 1.0, .64)),
+    "umbrella": ("伞冠树", "#66894e", 6.8, 3.5, (.59, .78, .9, .66, .87)),
+    "shrub": ("林缘灌木", "#89a45d", 1.8, 1.35, (.10, .45, .77, .71, .8)),
+    "round-shrub": ("球形灌木", "#789851", 2.35, 1.15, (.09, .53, .82, .57, .65)),
+    "low-scrub": ("低矮灌丛", "#9fab73", .95, 1.6, (.11, .48, .78, .79, .87)),
+}
+AUTO_MESHES = ("TREE_CANOPIES", "TREE_TRUNKS")
+MAX_FOREST_TREES = 4800
+SCATTER_ID_BASE = 1_000_000
+_MODES = ("balanced", "roadside", "uniform")
+_ROADSIDE_SHARE = {"balanced": .53, "roadside": .87, "uniform": 0.}
+_OVERSTORY = ("broadleaf", "broadleaf", "pine", "pine", "birch", "poplar", "umbrella")
+_UNDERSTORY = ("shrub", "round-shrub", "low-scrub")
+# The widest automatic crown extends 6.1 m. Allow room for the guardrail at the road edge.
+_ROAD_SETBACK = 8.0
+
+
+def validate_scatter(density, distribution):
+    if type(density) is not int or not 0 <= density <= 100:
+        raise ValueError("植被密度须为 0–100 的整数。")
+    if distribution not in _MODES:
+        raise ValueError("植被分布请选择兼顾远近、靠近路边或均匀分布。")
+
+
+def scatter_address(ident):
+    mode, index = divmod(ident - SCATTER_ID_BASE, 10_000)
+    return (_MODES[mode], index) if 0 <= mode < len(_MODES) and index < MAX_FOREST_TREES else None
+
+
+def add_tree(crowns, stems, x, y, z, species, scale, *, root_depth=.06):
+    _, _, h, r, (base, waist, shoulder, lower_radius, upper_radius) = SPECIES[species]
+    rng = random.Random(f"{species}/{x:.2f}/{z:.2f}")
+    h *= scale * rng.uniform(.93, 1.07)
+    r *= scale * rng.uniform(.92, 1.04)
     phase = rng.uniform(0., 2 * pi)
-    angles = [phase + i * 2 * pi / 7 for i in range(7)]
-    shape = [rng.uniform(.82, 1.03) for _ in angles]
-    def ring(part, h, r, sides):
-        return part.ring([(x + r * shape[i] * cos(angles[i]), y + h,
-                           z + r * shape[i] * sin(angles[i])) for i in sides])
-    trunk_sides = (0, 2, 4, 6)
-    trunks.connect(ring(trunks, -.16, .20, trunk_sides), ring(trunks, height * .59, .13, trunk_sides))
-    low = ring(crowns, height * .36, radius * .55, range(7))
-    mid = ring(crowns, height * .63, radius, range(7))
-    upper = ring(crowns, height * .83, radius * .73, range(7))
+    bearing = [(cos(phase + i * 2 * pi / 7), sin(phase + i * 2 * pi / 7)) for i in range(7)]
+    shape = [rng.uniform(.85, 1.08) for _ in bearing]
+
+    def crown(level, radius):
+        return crowns.ring([(x + a * r * radius * v, y + level * h, z + b * r * radius * v)
+                            for (a, b), v in zip(bearing, shape)])
+
+    def trunk(level, radius):
+        return stems.ring([(x + a * radius, y + level, z + b * radius)
+                           for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))])
+
+    trunk_radius = max(.04, h * .019)
+    stems.connect(trunk(-root_depth, trunk_radius), trunk(h * waist, trunk_radius * .6))
+    low, mid, high = crown(base, lower_radius), crown(waist, 1), crown(shoulder, upper_radius)
     crowns.connect(low, mid)
-    crowns.connect(mid, upper)
-    tip = crowns.ring([(x + radius * .15, y + height, z)])[0]
-    for i in range(7):
-        crowns.faces.append((upper[i], tip, upper[(i + 1) % 7]))
-    for i in range(1, 6):
-        crowns.faces.append((low[0], low[i], low[i + 1]))
+    crowns.connect(mid, high)
+    (tip,) = crowns.ring([(x + r * rng.uniform(-.12, .12), y + h, z)])
+    crowns.faces.extend((high[i], tip, high[(i + 1) % 7]) for i in range(7))
+    crowns.faces.extend((low[0], low[i], low[i + 1]) for i in range(1, 6))
 
 
-def plant_trees(extent, masks, height, seed, progress=None):
-    crowns, trunks = Parts("TREE_CANOPIES", "vegetation"), Parts("TREE_TRUNKS", "bark")
-    region = extent.buffer(-3.5)
-    if masks:
-        region = region.difference(unary_union(list(masks.values())).buffer(5.0, quad_segs=2))
-    if region.is_empty:
-        return [], 0
-    allowed = prep(region)
-    left, top, right, bottom = extent.bounds
-    spacing = max(24., sqrt(extent.area / 430))
-    nx, nz = max(1, int((right - left) / spacing)), max(1, int((bottom - top) / spacing))
-    dx, dz = (right - left) / nx, (bottom - top) / nz
-    rng, count = random.Random(seed), 0
-    for j in range(nz):
-        update(progress, 95 * j / nz, f"正在布置植被 {j:,}/{nz:,} 行")
-        for i in range(nx):
-            x, z = left + (i + rng.uniform(.16, .84)) * dx, top + (j + rng.uniform(.16, .84)) * dz
-            if not allowed.contains(Point(x, z)):
+@dataclass(frozen=True, slots=True)
+class ForestSite:
+    id: int
+    x: float
+    y: float
+    z: float
+    species: str
+    scale: float
+
+    def instance(self):
+        return {"id": self.id, "species": self.species, "scale": self.scale}
+
+
+def _polygons(shape):
+    if shape.geom_type == "Polygon":
+        if not shape.is_empty:
+            yield shape
+    elif hasattr(shape, "geoms"):
+        for child in shape.geoms:
+            yield from _polygons(child)
+
+
+def forest_capacity(area):
+    return min(MAX_FOREST_TREES, max(1, round(area / 99.)))
+
+
+def road_footprint(meshes):
+    """Dissolve each triangulated carriageway before overlaying the road levels."""
+    layers = []
+    for mesh in meshes:
+        points = [(p[0], p[2]) for p in mesh.positions]
+        faces = [Polygon((points[a], points[b], points[c])) for a, b, c in mesh.triangles]
+        if not faces:
+            continue
+        try:
+            shape = coverage_union_all(faces)
+            if not shape.is_valid:
+                shape = unary_union(faces)
+        except GEOSException:
+            shape = unary_union(faces)
+        layers.append(shape)
+    return unary_union(layers)
+
+
+class ForestLayout:
+    """A repeatable bank of sites on the visible terrain, shared by generation and editing."""
+
+    def __init__(self, extent, road, seed):
+        self.seed = seed
+        # Source/exported coordinates are rounded to seven decimal places by the mesher.
+        self.bounds = tuple(round(value, 7) for value in extent.bounds)
+        self.capacity = forest_capacity(box(*self.bounds).area)
+        inside = box(*self.bounds).buffer(-6.2).intersection(extent)
+        self.stations, self.edges = [], []
+        if road is not None and not road.is_empty:
+            inside = inside.difference(road.buffer(_ROAD_SETBACK, quad_segs=4))
+            # Canonical ring orientation points the right-hand normal into plantable land,
+            # including the inside of a hairpin or a roundabout island.
+            segments = []
+            for polygon in _polygons(road.simplify(.35).normalize()):
+                polygon = orient(polygon)
+                for ring in (polygon.exterior, *polygon.interiors):
+                    coords = list(ring.coords)
+                    segments.extend(zip(coords, coords[1:]))
+            total = 0.
+            for (x, z), (nx, nz) in sorted(segments):
+                length = hypot(nx - x, nz - z)
+                if length > .02:
+                    self.edges.append((x, z, (nx - x) / length, (nz - z) / length))
+                    total += length
+                    self.stations.append(total)
+        self.allowed = None if inside.is_empty else prep(inside)
+
+    def _groves(self):
+        left, top, right, bottom = self.bounds
+        dx, dz = right - left, bottom - top
+        rng = random.Random(f"{self.seed}/groves")
+        count = max(5, self.capacity // 28)
+        radius = min(62., max(7., sqrt(dx * dz / count) * .17))
+        px, pz = rng.random(), rng.random()
+        groves = []
+        for i in range(count):
+            # Low-discrepancy anchor coverage, then elongated, differently oriented stands.
+            x = left + dx * ((px + i * .75487766625) % 1)
+            z = top + dz * ((pz + i * .56984029099) % 1)
+            angle = rng.random() * pi
+            groves.append((x, z, cos(angle), sin(angle), rng.uniform(.65, 1.35) * radius,
+                           rng.uniform(.24, .57) * radius, rng.choice(_OVERSTORY)))
+        return groves
+
+    def _beside_road(self, rng):
+        station = rng.random() * self.stations[-1]
+        i = min(bisect_right(self.stations, station), len(self.edges) - 1)
+        along = station - (self.stations[i - 1] if i else 0)
+        x, z, tx, tz = self.edges[i]
+        offset = _ROAD_SETBACK + 1 + 66 * rng.random() ** 2.2
+        return x + tx * along + tz * offset, z + tz * along - tx * offset
+
+    def sites(self, height, distribution, progress=None):
+        if self.allowed is None:
+            return ()
+        left, top, right, bottom = self.bounds
+        rng = random.Random(f"{self.seed}/forest/{distribution}")
+        groves = self._groves()
+        grove_share = .46 if distribution == "uniform" else .79
+        road_share = _ROADSIDE_SHARE[distribution] if self.edges else 0
+        sites, occupied = [], {}
+        id_start = SCATTER_ID_BASE + _MODES.index(distribution) * 10_000
+        # Bounded retries on narrow DEM strips and on areas almost completely covered by asphalt.
+        for attempt in range(max(90, self.capacity * 12)):
+            if attempt % 256 == 0:
+                update(progress, 60 * len(sites) / self.capacity, f"正在核对植被落点 {len(sites):,} 株")
+            near = rng.random() < road_share
+            dominant = None
+            if near:
+                x, z = self._beside_road(rng)
+            elif rng.random() < grove_share:
+                gx, gz, ax, az, long, short, dominant = rng.choice(groves)
+                u, v = rng.gauss(0, long), rng.gauss(0, short)
+                x, z = gx + ax * u - az * v, gz + az * u + ax * v
+            else:
+                x, z = rng.uniform(left, right), rng.uniform(top, bottom)
+            if not self.allowed.contains(Point(x, z)):
                 continue
-            ground = height(x, z)
-            if ground is not None:
-                _tree(crowns, trunks, x, ground, z, rng)
-                count += 1
-    return [mesh for part in (crowns, trunks) if (mesh := part.mesh(progress))], count
+            cell_x, cell_z = floor(x / 4), floor(z / 4)
+            if any((x - ox) ** 2 + (z - oz) ** 2 < 3.8 ** 2
+                   for ix in range(cell_x - 1, cell_x + 2) for iz in range(cell_z - 1, cell_z + 2)
+                   for ox, oz in occupied.get((ix, iz), ())):
+                continue
+            y = height(x, z)
+            if y is None:
+                continue
+            if rng.random() < (.22 if near else .055):
+                species = rng.choice(_UNDERSTORY)
+            else:
+                species = dominant if dominant and rng.random() < .63 else rng.choice(_OVERSTORY)
+            size = round(rng.uniform(.76, 1.32) if near else rng.uniform(.94, 1.55), 3)
+            sites.append(ForestSite(id_start + len(sites), x, y, z, species, size))
+            occupied.setdefault((cell_x, cell_z), []).append((x, z))
+            if len(sites) == self.capacity:
+                break
+        return tuple(sites)
+
+
+def at_density(sites, density):
+    count = max(1, round(len(sites) * density / 100)) if density else 0
+    return sites[:count]
+
+
+def forest_meshes(sites, progress=None):
+    crowns, stems = Parts(AUTO_MESHES[0], "vegetation"), Parts(AUTO_MESHES[1], "bark")
+    for i, tree in enumerate(sites):
+        if i % 128 == 0:
+            update(progress, 60 + 30 * i / len(sites), f"正在生成林冠 {i:,}/{len(sites):,} 株")
+        add_tree(crowns, stems, tree.x, tree.y, tree.z, tree.species, tree.scale, root_depth=.16)
+    return [mesh for part in (crowns, stems) if (mesh := part.mesh(progress))]
+
+
+def plant_trees(extent, masks, height, seed, progress=None, *, density=65,
+                distribution="balanced", instances=None, footprint=None):
+    validate_scatter(density, distribution)
+    if not density:
+        return [], 0
+    road = footprint if footprint is not None else (unary_union(list(masks.values())) if masks else None)
+    layout = ForestLayout(extent, road, seed)
+    sites = at_density(layout.sites(height, distribution, progress), density)
+    if instances is not None:
+        instances.extend(tree.instance() for tree in sites)
+    return forest_meshes(sites, progress), len(sites)
 
 
 def _parts_of_line(geometry):
@@ -121,9 +309,9 @@ def _parts_of_line(geometry):
             yield from _parts_of_line(member)
 
 
-def _rail_run(mesh, line, surface, post_step, progress=None):
+def _rail_run(mesh, line, surface, post_step, progress=None, *, engineered=False):
     # Keep bends as vertices. Additional subdivisions carry the road elevation.
-    points = list(line.simplify(.12).segmentize(5.0).coords)
+    points = list(line.simplify(.025 if engineered else .12).segmentize(3. if engineered else 5.).coords)
     if len(points) < 2:
         return
     prior = None
@@ -133,14 +321,31 @@ def _rail_run(mesh, line, surface, post_step, progress=None):
             checkpoint(progress)
         before, after = points[max(0, i - 1)], points[min(len(points) - 1, i + 1)]
         dx, dz = after[0] - before[0], after[1] - before[1]
+        if engineered and 0 < i < len(points)-1:
+            a, b = hypot(x-before[0], z-before[1]), hypot(after[0]-x, after[1]-z)
+            if a > 1e-7 and b > 1e-7:
+                dx, dz = (x-before[0])/a+(after[0]-x)/b, (z-before[1])/a+(after[1]-z)/b
         norm = max(1e-10, hypot(dx, dz))
         rx, rz = -dz * .085 / norm, dx * .085 / norm
         y = surface(x, z)
         heights.append(y)
         if i:
             stations.append(stations[-1] + hypot(x - points[i-1][0], z - points[i-1][1]))
-        row = mesh.ring([(x + rx, y + .52, z + rz), (x + rx, y + .88, z + rz),
-                         (x - rx, y + .88, z - rz), (x - rx, y + .52, z - rz)])
+        corners = [(x + rx, y + .52, z + rz), (x + rx, y + .88, z + rz),
+                   (x - rx, y + .88, z - rz), (x - rx, y + .52, z - rz)]
+        if engineered:
+            # Each side shares normals along the beam. Its horizontal top
+            # keeps an independent normal and a clean highlight through bends.
+            row = mesh.ring([point for k in range(4) for point in (corners[k],corners[(k+1)%4])])
+            if prior is not None:
+                for k in range(0,8,2):
+                    mesh.faces.extend(((prior[k],row[k],prior[k+1]),(prior[k+1],row[k],row[k+1])))
+            if i in (0,len(points)-1):
+                cap = mesh.ring(corners if not i else list(reversed(corners)))
+                mesh.faces.extend(((cap[0],cap[1],cap[2]),(cap[0],cap[2],cap[3])))
+            prior = row
+            continue
+        row = mesh.ring(corners)
         if prior is None:
             mesh.faces.extend(((row[0], row[1], row[2]), (row[0], row[2], row[3])))
         else:
@@ -148,7 +353,8 @@ def _rail_run(mesh, line, surface, post_step, progress=None):
                 n = (k + 1) % 4
                 mesh.faces.extend(((prior[k], row[k], prior[n]), (prior[n], row[k], row[n])))
         prior = row
-    mesh.faces.extend(((prior[2], prior[1], prior[0]), (prior[3], prior[2], prior[0])))
+    if not engineered:
+        mesh.faces.extend(((prior[2], prior[1], prior[0]), (prior[3], prior[2], prior[0])))
 
     count = max(1, ceil(stations[-1] / post_step))
     for i in range(count):
@@ -166,7 +372,29 @@ def _rail_run(mesh, line, surface, post_step, progress=None):
         mesh.connect(lower, top)
 
 
-def build_guardrails(extent, layers, masks, profiles, progress=None):
+def _rail_outline(sections, mask):
+    from collections import Counter
+    from .road_corridor import footprints
+    from .road_profile import key, physical_lines
+
+    motor = [r for r in sections if r.motor]
+    if not motor:
+        return LineString()
+    paved = mask if len(motor) == len(sections) else unary_union(footprints(motor))
+    rails = paved.simplify(.025).buffer(.85,quad_segs=8).boundary
+    # Remove the semicircular end caps at genuine dead ends, while keeping
+    # through routes continuous across OSM way splits and changes in width.
+    axes = physical_lines(motor)
+    endpoints = Counter(key(p) for line in axes for p in (line.coords[0],line.coords[-1]))
+    tips = [Point(p) for p,count in endpoints.items() if count == 1]
+    if tips:
+        widths = {key(p): r.width for r in motor for p in (r.line.coords[0],r.line.coords[-1])}
+        gates = [p.buffer(widths.get(key(p.coords[0]),6.2)/2+1.1) for p in tips]
+        rails = rails.difference(unary_union(gates))
+    return rails
+
+
+def build_guardrails(extent, layers, masks, profiles, progress=None, *, engineered=False):
     barriers = Parts("1WALL_ROADSIDE", "rail")
     length = 0.
     inner = extent.buffer(-.22)
@@ -175,15 +403,17 @@ def build_guardrails(extent, layers, masks, profiles, progress=None):
         update(progress, 95 * i / len(levels), "正在布置路侧护栏")
         # Both open offsets stop at each road's ends. Removing all drivable
         # surfaces at this level leaves intersections and branch entrances open.
-        candidates = []
-        for road in sections:
-            checkpoint(progress)
-            if road.motor:
-                candidates.extend(road.line.offset_curve(side * (road.width / 2 + .85), quad_segs=2)
-                                  for side in (-1, 1))
-        if not candidates:
-            continue
-        rails = unary_union(candidates).intersection(inner).difference(masks[layer].buffer(.37, quad_segs=2))
+        if engineered:
+            center = _rail_outline(sections, masks[layer])
+        else:
+            candidates = []
+            for road in sections:
+                checkpoint(progress)
+                if road.motor:
+                    candidates.extend(road.line.offset_curve(side * (road.width / 2 + .85), quad_segs=2)
+                                      for side in (-1, 1))
+            center = unary_union(candidates)
+        rails = center.intersection(inner).difference(masks[layer].buffer(.37, quad_segs=2))
         segments = list(_parts_of_line(rails))
         if not segments:
             continue
@@ -197,7 +427,6 @@ def build_guardrails(extent, layers, masks, profiles, progress=None):
                        f"正在生成护栏 {j:,}/{len(visible):,} 段")
             if line.length < 4:
                 continue
-            _rail_run(barriers, line, lambda x, z: sampler.nearest(Point(x, z), distance=False)[1],
-                      post_step, progress)
+            _rail_run(barriers, line, sampler.height, post_step, progress, engineered=engineered)
             length += line.length
     return barriers.mesh(progress), round(length, 2)

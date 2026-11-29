@@ -5,19 +5,10 @@ import operator
 import random
 import struct
 from functools import lru_cache
+import zlib
 
 from .backend.progress import checkpoint, section, update
-
-
-# Generated surface treatments use the game's stock ksPerPixel shader.
-MATERIALS = {
-    "road": ("1ROAD", (105, 107, 106), 17, 0.025),
-    "terrain": ("1GRASS", (92, 115, 66), 25, 0.01),
-    "paint": ("MARKING", (220, 220, 205), 8, 0.045),
-    "rail": ("1WALL", (158, 169, 170), 7, 0.24),
-    "vegetation": ("TREE_CANOPY", (76, 118, 66), 13, 0.015),
-    "bark": ("TREE_TRUNK", (98, 77, 52), 11, 0.014),
-}
+from .materials import MATERIALS, is_road
 IDENTITY = (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)
 VERTEX = struct.Struct("<11f")
 TRIANGLE = struct.Struct("<3H")
@@ -30,15 +21,70 @@ def _string(value):
 
 
 @lru_cache(maxsize=len(MATERIALS))
-def surface_dds(material):
-    """Create a seamless opaque BGRA tile with an averaged mip pyramid."""
+def surface_pixels(material):
+    """Generate an original tile on a periodic lattice, in opaque BGRA."""
     _, (red, green, blue), grain, _ = MATERIALS[material]
     rng = random.Random(material)
     side = 64
     pixels = bytearray()
-    for _ in range(side * side):
-        shade = rng.randint(-grain, grain)
-        pixels.extend((blue + shade, green + shade, red + shade, 255))
+    fields = {(x, z): rng.uniform(-1., 1.) for x in range(8) for z in range(8)}
+    stones = {(x, z): (rng.uniform(.15, .85), rng.uniform(.15, .85), rng.uniform(-15, 22))
+              for x in range(16) for z in range(16)}
+    for z in range(side):
+        for x in range(side):
+            ix, iz = x // 8, z // 8
+            u, v = (x % 8) / 8, (z % 8) / 8
+            u, v = u*u*(3 - 2*u), v*v*(3 - 2*v)
+            a = fields[ix, iz] * (1-u) + fields[(ix+1) % 8, iz] * u
+            b = fields[ix, (iz+1) % 8] * (1-u) + fields[(ix+1) % 8, (iz+1) % 8] * u
+            mottling = a * (1-v) + b * v
+            shade = rng.uniform(-grain, grain)
+            if material == "road":
+                shade += 4 * mottling + (rng.uniform(7, 21) if rng.random() < .12 else 0)
+            elif material == "road_concrete":
+                shade += 6*mottling + 2.5*math.cos(2*math.pi*z/4) - (10 if x == 0 else 0)
+            elif material == "road_gravel":
+                sx, sz = x / 4, z / 4
+                cx, cz = x // 4, z // 4
+                nearest = []
+                for dz in (-1, 0, 1):
+                    for dx in (-1, 0, 1):
+                        jx, jz, tint = stones[(cx+dx) % 16, (cz+dz) % 16]
+                        nearest.append((math.hypot(sx-cx-dx-jx, sz-cz-dz-jz), tint))
+                (d, tint), (next_d, _) = sorted(nearest)[:2]
+                shade = .26*shade + tint + 10*(.6-d) - 19*max(0., 1-(next_d-d)*8)
+            elif material == "terrain":
+                shade += 13*mottling + 5*math.sin(2*math.pi*(x+z*2)/8 + mottling)
+            elif material == "ground_earth":
+                shade += 19*mottling - 5*abs(math.sin(2*math.pi*(x-z)/32 + mottling))
+            elif material == "ground_rock":
+                strata = math.sin(2*math.pi*(x+2*z)/32 + 1.35*mottling)
+                shade += 19*mottling - 16*max(0., 1-abs(strata)*5) + 4*strata
+            pixels.extend((*(min(255, max(0, round(c + shade))) for c in (blue, green, red)), 255))
+    return side, bytes(pixels)
+
+
+@lru_cache(maxsize=len(MATERIALS))
+def surface_png(material):
+    side, bgra = surface_pixels(material)
+    rows = bytearray()
+    for z in range(side):
+        rows.append(0)
+        for x in range(side):
+            pos = (z*side + x)*4
+            rows.extend((bgra[pos+2], bgra[pos+1], bgra[pos]))
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind+data))
+
+    info = struct.pack(">2I5B", side, side, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", info) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
+@lru_cache(maxsize=len(MATERIALS))
+def surface_dds(material):
+    """Create the KN5 diffuse map and its averaged mip pyramid."""
+    side, pixels = surface_pixels(material)
     levels = bytearray(pixels)
     size = side
     while size > 1:
@@ -139,7 +185,7 @@ def write_kn5(track, markers, stream, *, geometry=True, progress=None):
     scene_meshes = track.meshes if geometry else ()
     update(progress, 0, "正在生成原生 KN5")
     used = list(dict.fromkeys(m.material for m in scene_meshes if len(m.triangles)))
-    if geometry and "road" not in used:
+    if geometry and not any(is_road(material) for material in used):
         raise ValueError("The track needs a drivable road mesh")
     for key in used:
         if key not in MATERIALS:

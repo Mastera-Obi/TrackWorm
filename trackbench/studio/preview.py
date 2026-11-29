@@ -10,6 +10,7 @@ import sys
 from ..backend.progress import checkpoint, update
 from ..export import _staged_path
 from ..geometry import TrackModel
+from ..materials import MATERIALS
 
 
 MAGIC = b"TWBVIEW\x01"
@@ -23,6 +24,7 @@ PALETTE = {
     "rail": (157, 180, 189),
     "vegetation": (61, 125, 84),
     "bark": (129, 93, 65),
+    **{key: MATERIALS[key][1] for key in ("road_concrete", "road_gravel", "ground_earth", "ground_rock")},
 }
 
 

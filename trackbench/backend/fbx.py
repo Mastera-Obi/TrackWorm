@@ -12,7 +12,8 @@ import zlib
 
 from ..export import _staged_path
 from ..geometry import Mesh, TrackModel
-from ..kn5 import MATERIALS
+from ..kn5 import surface_png
+from ..materials import MATERIALS
 from .progress import checkpoint, update
 
 
@@ -55,6 +56,9 @@ def _write_property(file, value):
         data = value.encode("utf-8")
         file.write(struct.pack("<cI", b"S", len(data)))
         file.write(data)
+    elif isinstance(value, bytes):
+        file.write(struct.pack("<cI", b"R", len(value)))
+        file.write(value)
     elif isinstance(value, _Array):
         items = array(value.kind, value.values)
         if sys.byteorder != "little":
@@ -177,6 +181,23 @@ def _scene(meshes):
     material_ids = {key: _Id(i) for i, key in enumerate(sorted({m.material for m in meshes}), 2)}
     objects = [_material(key, uid) for key, uid in material_ids.items()]
     connections = []
+    for i, (key, material_id) in enumerate(material_ids.items()):
+        texture_id, video_id = _Id(50+i*2), _Id(51+i*2)
+        name = key + ".png"
+        objects.extend((
+            _Node("Video", (video_id, key + "\0\1Video", "Clip"), (
+                _leaf("Type", "Clip"), _leaf("Filename", name), _leaf("RelativeFilename", name),
+                _leaf("Content", surface_png(key)),
+            )),
+            _Node("Texture", (texture_id, key + "\0\1Texture", ""), (
+                _leaf("Type", "TextureVideoClip"), _leaf("Version", 202),
+                _leaf("TextureName", key + "\0\1Texture"), _leaf("Media", key + "\0\1Video"),
+                _leaf("FileName", name), _leaf("RelativeFilename", name),
+                _Node("ModelUVTranslation", (0., 0.)), _Node("ModelUVScaling", (1., 1.)),
+            )),
+        ))
+        connections.extend((_Node("C", ("OO", video_id, texture_id)),
+                            _Node("C", ("OP", texture_id, material_id, "DiffuseColor"))))
     for i, mesh in enumerate(meshes, 100):
         geometry_id, model_id = _Id(2 * i), _Id(2 * i + 1)
         objects.append(_geometry(mesh, geometry_id))
@@ -209,7 +230,8 @@ def _scene(meshes):
             _leaf("Count", len(objects)),
             *(_Node("ObjectType", (name,), (_leaf("Count", count),))
               for name, count in (("Geometry", len(meshes)), ("Model", len(meshes)),
-                                  ("Material", len(material_ids)))),
+                                  ("Material", len(material_ids)), ("Texture", len(material_ids)),
+                                  ("Video", len(material_ids)))),
         )),
         _Node("Objects", children=tuple(objects)),
         _Node("Connections", children=tuple(connections)),

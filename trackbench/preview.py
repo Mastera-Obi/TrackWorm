@@ -3,6 +3,8 @@
 import math
 import tkinter as tk
 
+from .materials import MATERIALS, is_ground
+
 
 BACKGROUND = "#101820"
 GRID = "#202d37"
@@ -13,6 +15,7 @@ COLORS = {
     "road": (56, 64, 77),
     "paint": (222, 231, 222),
     "rail": (136, 165, 180),
+    **{key: MATERIALS[key][1] for key in ("road_concrete", "road_gravel", "ground_earth", "ground_rock")},
 }
 
 
@@ -139,7 +142,7 @@ class TrackPreview(tk.Canvas):
                 if (max(coords[0::2]) < 0 or min(coords[0::2]) > width
                         or max(coords[1::2]) < 0 or min(coords[1::2]) > height):
                     continue
-                if mesh.material == "terrain":
+                if is_ground(mesh.material):
                     base_y = sum(mesh.positions[index][1] for index in face) / 3
                     light = max(-13, min(29, int(base_y * 0.66)))
                     fill = "#" + "".join(f"{min(255, max(0, rgb + light)):02x}" for rgb in color)

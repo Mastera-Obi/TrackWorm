@@ -24,7 +24,7 @@ from ..backend.scene import SceneSettings
 from ..geometry import Settings, build_track
 from ..project import load_project as load_legacy_project
 from ..route import load_height_tiles, load_route, looks_closed
-from . import project_api
+from . import assistant_api, project_api
 from .ac_link import ACLink
 from .catalog import Sources, height_paths
 from .jobs import JobResult, Jobs, RequestError
@@ -46,9 +46,9 @@ _ASSET_TYPES = {
     ".jpeg": "image/jpeg", ".webp": "image/webp", ".ico": "image/vnd.microsoft.icon",
     ".woff": "font/woff", ".woff2": "font/woff2",
 }
-_DOWNLOAD_TYPES = {"ac": "application/zip", "project": "application/zip",
+_DOWNLOAD_TYPES = {"ac": "application/zip", "project": "application/zip", "obj_bundle":"application/zip",
                    "metadata": "application/json", "attribution": "text/plain; charset=utf-8"}
-_JOB_PATH = re.compile(r"/api/jobs/([a-f0-9]{32})(?:/(geometry|preview|open-folder|cancel|files/[a-z]+))?")
+_JOB_PATH = re.compile(r"/api/jobs/([a-f0-9]{32})(?:/(geometry|preview|open-folder|cancel|files/[a-z_]+))?")
 
 
 def _fields(value, allowed, required=()):
@@ -71,9 +71,15 @@ def _point_array(value):
 
 def _scene_settings(value, mode):
     aliases = {"road_width": "road_width", "road_spacing": "road_step", "terrain_spacing": "terrain_step",
-               "vegetation": "vegetation", "guardrails": "guardrails"}
+               **{k:k for k in ("vegetation","guardrails","vegetation_density","vegetation_distribution",
+                                "road_profile","road_material","ground_material","max_grade","smoothing","side_blend")}}
     settings = {}
     for key, number in _fields(value, aliases).items():
+        if key in ("road_profile","road_material","ground_material","vegetation_distribution"):
+            if not isinstance(number,str):
+                raise ValueError("请从选项中选择道路、材质和植被设置。")
+            settings[key]=number
+            continue
         if key in ("vegetation", "guardrails"):
             checked = _bool(number, "植被选项" if key == "vegetation" else "护栏选项")
             settings[key] = checked and (mode != "terrain" or key != "guardrails")
@@ -86,12 +92,16 @@ def _scene_settings(value, mode):
             valid = False
         if not valid:
             raise ValueError("道路宽度和采样间距须为实数。")
+        if key=="max_grade" and not 0<=number<=1:
+            raise ValueError("最大坡度须在 0 至 1 之间。")
         settings[aliases[key]] = number
     return SceneSettings(**settings)
 
 
 def _job_result(model, scene, exports, directory, progress):
     files = {name: Path(exports[name]["path"]) for name in FORMATS if name in exports}
+    if "obj_bundle" in exports:
+        files["obj_bundle"] = Path(exports["obj_bundle"]["path"])
     metadata = exports.get("metadata")
     if metadata is not None:
         files.update(metadata=Path(metadata["path"]), attribution=Path(metadata["attribution_path"]))
@@ -104,7 +114,8 @@ def _job_result(model, scene, exports, directory, progress):
         preview, preview_error = None, str(error)
     update(progress, 98, "正在核对导出内容")
     profile, reference = elevation_profile(model, scene)
-    return JobResult(scene, files, preview, preview_error, profile, reference)
+    return JobResult(scene, files, preview, preview_error, profile, reference,
+                     tuple(exports.get("obj",{}).get("companions",())))
 
 
 def _import_suffix(name):
@@ -134,7 +145,8 @@ def _import_model(path, name, height_uploads, progress):
     if path.suffix == ".twproj":
         return load_project(path, progress=progress)
 
-    if _legacy_format(path, name):
+    legacy = _legacy_format(path, name)
+    if legacy:
         project = load_legacy_project(path)
         route, settings = project.route, project.settings
     else:
@@ -146,10 +158,12 @@ def _import_model(path, name, height_uploads, progress):
     tiles = height_paths(route.points, height_uploads)
     checkpoint(progress)
     update(progress, 45, "正在生成道路和地形")
-    model = build_track(route, settings, load_height_tiles(tiles), progress=section(progress, 45, 100))
+    scene = {"road_profile": "legacy"} if legacy else {}
+    model = build_track(route, settings, load_height_tiles(tiles), progress=section(progress, 45, 100),
+                        flat=not legacy, elevation_info=scene)
     update(progress, 100, "已读取路线与高程")
     return model, {"imported_file": name, "imported_height_tiles": [tile.name for tile in tiles],
-                   "source": route.source, "elevation_source": model.elevation_source}
+                   "scene": scene, "source": route.source, "elevation_source": model.elevation_source}
 
 
 def _open_folder(directory):
@@ -171,6 +185,9 @@ class _Studio:
         try:
             self.upload_dir = Path(self._upload_workspace.name).resolve()
             self.jobs = Jobs(output)
+            preferences_dir = cache.parent / "settings"
+            preferences_dir.mkdir(parents=True, exist_ok=True)
+            self.assistant = assistant_api.Assistant(self, preferences_dir)
         except BaseException:
             self._upload_workspace.cleanup()
             raise
@@ -180,6 +197,7 @@ class _Studio:
 
     def close(self):
         self.closing.set()
+        self.ac.search.close()
         self.jobs.close()
         with self.uploads:
             self._upload_workspace.cleanup()
@@ -204,8 +222,9 @@ class _Studio:
         finally:
             self.route_preview.release()
 
-    def build(self, request):
-        _fields(request, ("mode", "start", "end", "bounds", "name", "terrain", "road_scope", "settings", "formats"),
+    def build(self, request, *, validate_only=False):
+        _fields(request, ("mode", "start", "end", "bounds", "name", "terrain", "road_scope", "settings", "formats",
+                         "project_id","revision_token","scene_padding","network_padding"),
                 ("mode",))
         mode = request["mode"]
         if mode not in MODES:
@@ -219,6 +238,13 @@ class _Studio:
         if scope not in ("all", "motor"):
             raise ValueError("请选择全部道路或机动车道。")
         settings = _scene_settings(request.get("settings", {}), mode)
+        padding={}
+        for k in ("scene_padding","network_padding"):
+            if k in request:
+                val=request[k]
+                if type(val) not in (int,float) or not 10<=val<=20000:
+                    raise ValueError("地图留边须在 10–20,000 米之间。")
+                padding[k]=val
         formats = request.get("formats", list(FORMATS))
         if (not isinstance(formats, list) or len(formats) > len(FORMATS)
                 or any(not isinstance(fmt, str) or fmt not in FORMATS for fmt in formats)):
@@ -236,15 +262,23 @@ class _Studio:
                 raise ValueError("纯地形模式需要启用地形。")
             backend = self.sources.select(bounds=bounds)
 
+        target=self.jobs.library.writable(request["project_id"]) if "project_id" in request else None
+        if target and request.get("revision_token",target["revision_token"])!=target["revision_token"]:
+            raise ValueError("工程已更新，请重新打开。")
+        if validate_only:
+            return {"valid":True,"recipe":request}
+        saved_request={k:v for k,v in request.items() if k not in ("project_id","revision_token")}
+        content_id=(self.jobs.library.file(target["id"],"project").stem if target and target["has_project"] else None)
         def run(directory, progress):
             model, result = backend.build_with_model(
-                mode, directory, name=name, bounds=bounds, terrain=terrain,
+                mode, directory, name=name, track_id=content_id, bounds=bounds, terrain=terrain, **padding,
                 start=request.get("start"), end=request.get("end"), road_scope=scope, settings=settings,
                 formats=formats, progress=section(progress, 0, 91),
             )
             return _job_result(model, result["scene"], result["outputs"], directory, progress)
 
-        return self.jobs.submit(name, run, request=request)
+        return self.jobs.submit(name, run, request=saved_request,target=target["id"] if target else None,
+                                expected=target["revision_token"] if target else None)
 
     def import_file(self, path, name, suffix):
         if suffix in (".osm", ".osm.json"):
@@ -413,6 +447,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _read(self, path, query):
         studio = self.server.studio
+        if assistant_api.handle(self,path,query,False):
+            return
         if path.startswith(("/api/projects", "/api/ac")) and project_api.read(self,path,query):
             return
         if path == "/api/config":
@@ -437,6 +473,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _write(self, path, query):
         studio = self.server.studio
+        if assistant_api.handle(self,path,query,True):
+            return
         if path.startswith(("/api/projects", "/api/ac")) and project_api.write(self,path):
             return
         if path == "/api/search":
