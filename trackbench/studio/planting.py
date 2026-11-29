@@ -8,6 +8,7 @@ from shapely.geometry import Point, box
 from shapely.strtree import STRtree
 
 from ..backend.products import load_project
+from ..backend.selection import metric_coverage
 from ..backend.scenery import (
     AUTO_MESHES, MAX_FOREST_TREES, SCATTER_ID_BASE, SPECIES, ForestLayout, ForestSite,
     GroundTriangles, Parts, add_tree, at_density, forest_capacity, forest_meshes, road_footprint,
@@ -104,8 +105,8 @@ class PlantScene:
             else 2
         )
         self.ground = [GroundTriangles(m, max(grid_step, span / 160)) for m in ground]
-        self.extent = box(*bounds)
         scene = metadata.get("scene", {})
+        self.extent = metric_coverage(scene) if scene.get("coverage") or scene.get("polygon") else box(*bounds)
         self.seed = repr(tuple(scene.get("bounds") or [round(v, 6) for v in bounds]))
         self.road = road_footprint(m for m in model.meshes if is_road(m.material))
         self._forest = None
@@ -251,6 +252,8 @@ class PlantScene:
             if y is None:
                 raise ValueError("这个位置没有可种植的地形，请点选路面旁的地块。")
             clearance = SPECIES[p["species"]][3] * scale * 1.13 + 1.3
+            if not self.extent.covers(Point(x,z).buffer(clearance-1.3, quad_segs=4)):
+                raise ValueError("树冠越过当前地形边界，请向选区内移动。")
             if not self.road.is_empty and self.road.dwithin(Point(x, z), clearance):
                 raise ValueError("树冠离路面太近，请将植物放到路肩以外。")
             drafts.append(ForestSite(self.next_manual + i, x, y, z, p["species"], scale))

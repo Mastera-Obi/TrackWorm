@@ -27,7 +27,7 @@ export function studioPreferences({request,post,readRecipe,getProjectId,getProje
   function modeDialog(){paint();el('workspace-dialog').showModal();}
   function setRecipeMode(value){
     editors[editorType]=el('recipe-code').value;editorType=value;el('recipe-code').value=editors[value];
-    el('recipe-help').textContent=value==='script'?'脚本以载入的配方 current 为基础，支持变量、四则运算、列表、字典和 build(current)。':'可编辑路线端点、模型内容、材质、采样间距和导出格式。';
+    el('recipe-help').textContent=value==='script'?'脚本以载入的配方 current 为基础，支持变量、四则运算、列表、字典和 build(current)。':'可编辑选区顶点、走线点顺序、路面材质、地形范围和导出格式。';
     message('recipe-status','');
   }
   async function loadRecipe(){
@@ -82,7 +82,7 @@ export function studioPreferences({request,post,readRecipe,getProjectId,getProje
   el('workspace-dialog').addEventListener('cancel',e=>{if(!pref.mode||busyPref)e.preventDefault();});
   for(const b of document.querySelectorAll('[data-experience]'))b.onclick=()=>savePref({mode:b.dataset.experience},true);
   el('theme-pref').onchange=e=>savePref({theme:e.target.value},false);media.addEventListener('change',paint);
-  el('expert-tools').onclick=async()=>{el('expert-dialog').showModal();tab('recipe');const context=getProjectId();if(editorContext!==context){editorContext=context;recipeBase=null;editors.json='';if(editorType==='json')el('recipe-code').value='';planClear();}if(!el('recipe-code').value)await loadRecipe();};
+  el('expert-tools').onclick=async()=>{el('expert-dialog').showModal();tab('recipe');const context=getProjectId();if(editorContext!==context){editorContext=context;recipeBase=null;editors.json='';if(editorType==='json')el('recipe-code').value='';planClear();}if(!el('recipe-code').value || (editorType==='json'&&el('recipe-code').value===JSON.stringify(recipeBase,null,2)) || editorType==='script')await loadRecipe();};
   el('expert-close').onclick=()=>el('expert-dialog').close();el('recipe-type').onchange=e=>setRecipeMode(e.target.value);
   for(const b of document.querySelectorAll('[data-expert-tab]'))b.onclick=()=>tab(b.dataset.expertTab);
   el('load-recipe').onclick=loadRecipe;el('copy-recipe').onclick=()=>copyText(el('recipe-code').value).then(()=>message('recipe-status','代码已复制。')).catch(e=>message('recipe-status',e.message,true));

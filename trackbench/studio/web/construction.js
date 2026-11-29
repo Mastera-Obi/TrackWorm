@@ -64,7 +64,8 @@ function surfaceMaterial(surface) {
     const shadow=clamp(grade*88,-35,48),level=(v-min)/range;
     const contour=(a!=null&&Math.floor(a/interval)!==Math.floor(v/interval))||(b!=null&&Math.floor(b/interval)!==Math.floor(v/interval));
     const c=contour?8:0,j=i*4;
-    pixels.data[j]=75+level*62+shadow-c;pixels.data[j+1]=105+level*52+shadow-c;pixels.data[j+2]=82+level*40+shadow-c;pixels.data[j+3]=255;
+    const tone=151+level*62+shadow-c;
+    pixels.data[j]=pixels.data[j+1]=pixels.data[j+2]=tone;pixels.data[j+3]=255;
   }
   ctx.putImageData(pixels,0,0);return {texture,pixels:pixels.data,min,max,interval,surface};
 }
@@ -102,8 +103,35 @@ function mountainLayer(material,rect,metresPerUnit) {
   }
   return {above,image:canvas,rect:[left,top-offset,canvas.width/resolution,canvas.height/resolution]};
 }
+function footprintRings(live,r){
+  const geometry=live.coverage?.geometry || live.footprint || (live.coverage?.type?live.coverage:null);
+  if(geometry?.type==='Polygon')return geometry.coordinates;
+  if(geometry?.type==='MultiPolygon')return geometry.coordinates.flat();
+  const p=r.polygon || live.polygon;
+  if(p?.type==='Polygon')return p.coordinates;
+  if(Array.isArray(p)&&p.length){
+    const rings=typeof p[0][0]==='number'?[p]:p;
+    return rings.map(ring=>ring.map(([lat,lon])=>[lon,lat]));
+  }
+  const bounds=r.bounds || live.bounds;
+  if(bounds&&(r.mode==='area'||r.mode==='terrain')){
+    const [s,w,n,e]=bounds;return [[[w,n],[e,n],[e,s],[w,s]]];
+  }
+  return [];
+}
+function polygonPath(rings,project){
+  if(!rings.length)return null;
+  const path=new Path2D();
+  for(const ring of rings){
+    if(ring.length<3)continue;
+    path.moveTo(...project(ring[0]));for(let i=1;i<ring.length;i++)path.lineTo(...project(ring[i]));
+    path.closePath();
+  }
+  return path;
+}
 function prepared(input) {
-  const r=input?.request || {},live=input?.live || {},selected=r.bounds,ab=[r.start,r.end].filter(p=>Array.isArray(p)).map(p=>[p[1],p[0]]);
+  const r=input?.request || {},live=input?.live || {},selected=r.bounds,ab=[r.start,...(r.waypoints||[]),r.end].filter(p=>Array.isArray(p)).map(p=>[p[1],p[0]]);
+  const rings=footprintRings(live,r);
   const routes=polylines(live.route?.features || input?.route?.features),bounds=live.bounds || selected || extent([...ab,...routes.flat()]);
   if(!bounds)return {request:r,empty:true};
   const [s,w,n,e]=bounds,lat=(s+n)/2,lon=(w+e)/2,cos=Math.max(.12,Math.cos(lat*Math.PI/180));
@@ -112,8 +140,8 @@ function prepared(input) {
   const project=([x,y])=>[(x-lon)*cos/span*1000+width/2,(lat-y)/span*1000+height/2];
   const toRect=([S,W,N,E])=>{const a=project([W,N]),b=project([E,S]);return [a[0],a[1],b[0]-a[0],b[1]-a[1]];};
   const viewport=[lat-height/2*span/1000,lon-width/2*span/1000/cos,lat+height/2*span/1000,lon+width/2*span/1000/cos];
-  const source=input.map || {},roads=[],sourceVisible=intersects(source.sourceBounds,viewport),surface=materialFor(live.surface);
-  if((sourceVisible||live.roads) && r.mode!=='terrain'){
+  const source=input.map || {},roads=[],sourceVisible=intersects(source.sourceBounds,viewport),surface=rings.length?materialFor(live.surface):null;
+  if((sourceVisible||live.roads) && r.mode==='area'){
     let vertices=0;
     for(const f of live.roads?.features || source.roads || []){
       if(r.mode==='area' && r.road_scope==='motor' && lineTypes.has(f.properties?.highway))continue;
@@ -133,7 +161,8 @@ function prepared(input) {
   const above=point=>mountain?mountain.above(point):point,raiseGeo=p=>above(project(p));
   const paths=routes.map(line=>line.map(raiseGeo)),plants=(live.plants || []).map(raiseGeo),rails=(live.rails || []).map(line=>line.map(raiseGeo));
   const sourceName=live.source || (sourceVisible?source.source:null);
-  return {request:r,width,height,roads:mountain?roads.map(line=>line.map(above)):roads,paths,pins:ab.map(raiseGeo),rect:selected?toRect(selected):null,mountain,
+  const flatArea=polygonPath(rings,project),raisedArea=polygonPath(rings,raiseGeo);
+  return {request:r,width,height,flatArea,raisedArea,provisionalBand:2*(r.settings?.corridor_radius_m||150)/(span*111320/1000),roads:mountain?roads.map(line=>line.map(above)):roads,paths,pins:ab.map(raiseGeo),rect:selected?toRect(selected):null,mountain,
     relief:intersects(source.sampleBounds,viewport)?toRect(source.sampleBounds):null,surface,surfaceRect,
     plants,rails,sourceName:typeof sourceName==='string'?sourceName.replace(/https?:\/\/\S+/g,'').trim():null};
 }
@@ -175,35 +204,42 @@ export function constructionDisplay() {
       ctx.translate(-model.width/2,-model.height/2);
     }
     const dim=[0,0,model.width,model.height];
-    plane(-11);ctx.fillStyle='#213c34';ctx.fillRect(...dim);ctx.strokeStyle='#486a56';ctx.lineWidth=1.4/scale;ctx.strokeRect(...dim);
-    plane(0);ctx.save();ctx.beginPath();ctx.rect(...dim);ctx.clip();ctx.fillStyle='#284738';ctx.fillRect(...dim);
-    if(model.surface){ctx.drawImage(model.surface.texture,...model.surfaceRect);}
-    else if(model.relief && relief.complete && relief.naturalWidth){
-      ctx.globalAlpha=.68;ctx.drawImage(relief,...model.relief);ctx.globalAlpha=1;ctx.fillStyle='rgba(21,62,41,.35)';ctx.fillRect(...dim);
+    const dark=document.documentElement.dataset.theme==='dark';
+    const footprint=model.flatArea;
+    ctx.lineCap='round';ctx.lineJoin='round';
+    plane(-8);ctx.fillStyle=dark?'#393939':'#a9a9a9';
+    if(footprint)ctx.fill(footprint,'evenodd');
+    else if(model.paths.length){ctx.strokeStyle=dark?'#393939':'#a9a9a9';ctx.lineWidth=Math.max(8/scale,model.provisionalBand);trace(ctx,model.paths,1);}
+    plane(0);
+    if(footprint){
+      ctx.save();ctx.clip(footprint,'evenodd');ctx.fillStyle=dark?'#585858':'#e1e1e1';ctx.fillRect(...dim);
+      if(model.surface)ctx.drawImage(model.surface.texture,...model.surfaceRect);
+      else if(model.relief&&relief.complete&&relief.naturalWidth){ctx.save();ctx.filter='grayscale(1)';ctx.globalAlpha=.84;ctx.drawImage(relief,...model.relief);ctx.restore();}
+      ctx.strokeStyle='rgba(228,228,228,.20)';ctx.lineWidth=.7/scale;ctx.beginPath();
+      for(let x=0;x<model.width;x+=70){ctx.moveTo(x,0);ctx.lineTo(x,model.height);}
+      for(let y=0;y<model.height;y+=70){ctx.moveTo(0,y);ctx.lineTo(model.width,y);}ctx.stroke();ctx.restore();
+    }else if(model.paths.length){
+      ctx.strokeStyle=dark?'#636363':'#d8d8d8';ctx.lineWidth=Math.max(7/scale,model.provisionalBand);trace(ctx,model.paths,1);
     }
-    ctx.strokeStyle='rgba(203,239,192,.22)';ctx.lineWidth=.7/scale;ctx.beginPath();
-    for(let x=0;x<model.width;x+=70){ctx.moveTo(x,0);ctx.lineTo(x,model.height);}
-    for(let y=0;y<model.height;y+=70){ctx.moveTo(0,y);ctx.lineTo(model.width,y);}ctx.stroke();
-    ctx.restore();ctx.strokeStyle='#a5cc9d';ctx.lineWidth=1.2/scale;ctx.strokeRect(...dim);
-    if(model.mountain)ctx.drawImage(model.mountain.image,...model.mountain.rect);
+    if(model.mountain){ctx.save();ctx.clip(model.raisedArea,'evenodd');ctx.drawImage(model.mountain.image,...model.mountain.rect);ctx.restore();}
     plane(3+Math.max(0,7*Math.sin(Math.PI*clamp(progress/100,0,1))));ctx.save();
-    if(!model.mountain){ctx.beginPath();ctx.rect(...(model.rect || dim));ctx.clip();}
+    if(model.raisedArea)ctx.clip(model.raisedArea,'evenodd');
     const drawn=clamp(progress/84,0,1);
-    ctx.lineJoin='round';ctx.lineCap='round';ctx.strokeStyle='rgba(215,236,196,.43)';ctx.lineWidth=1.15/scale;trace(ctx,model.roads,1);
+    ctx.lineJoin='round';ctx.lineCap='round';ctx.strokeStyle=dark?'#d7d7d7':'#686868';ctx.lineWidth=1.15/scale;trace(ctx,model.roads,1);
     const emphasis=model.paths.length?model.paths:model.request.mode==='area'?model.roads:[];
-    ctx.strokeStyle='rgba(25,47,37,.9)';ctx.lineWidth=(model.paths.length?7:3.7)/scale;trace(ctx,emphasis,drawn);
-    ctx.strokeStyle=model.paths.length?'#e6ffa6':'#b9e896';ctx.lineWidth=(model.paths.length?3.4:1.8)/scale;trace(ctx,emphasis,drawn);
-    if(model.paths.length){ctx.strokeStyle='rgba(243,255,218,.75)';ctx.setLineDash([4/scale,6/scale]);ctx.lineWidth=1/scale;trace(ctx,model.paths,1);ctx.setLineDash([]);}
-    if(model.rails.length){ctx.strokeStyle='#efa760';ctx.lineWidth=1.5/scale;trace(ctx,model.rails,1);}
-    if(model.plants.length){ctx.fillStyle='#d7e89d';ctx.beginPath();const radius=1.35/scale;for(const [x,y] of model.plants){ctx.moveTo(x+radius,y);ctx.arc(x,y,radius,0,2*Math.PI);}ctx.fill();}
+    ctx.strokeStyle=dark?'#191919':'#f8f8f8';ctx.lineWidth=(model.paths.length?7:3.7)/scale;trace(ctx,emphasis,drawn);
+    ctx.strokeStyle=model.paths.length?'#18bca9':dark?'#f4f4f4':'#212121';ctx.lineWidth=(model.paths.length?3.4:1.8)/scale;trace(ctx,emphasis,drawn);
+    if(model.paths.length){ctx.strokeStyle='rgba(250,250,250,.75)';ctx.setLineDash([4/scale,6/scale]);ctx.lineWidth=1/scale;trace(ctx,model.paths,1);ctx.setLineDash([]);}
+    if(model.rails.length){ctx.strokeStyle='#b1b1b1';ctx.lineWidth=1.5/scale;trace(ctx,model.rails,1);}
+    if(model.plants.length){ctx.fillStyle='#61755f';ctx.beginPath();const radius=1.35/scale;for(const [x,y] of model.plants){ctx.moveTo(x+radius,y);ctx.arc(x,y,radius,0,2*Math.PI);}ctx.fill();}
     ctx.restore();
-    if(model.rect){ctx.strokeStyle='#e0fba5';ctx.lineWidth=2/scale;ctx.setLineDash([9/scale,5/scale]);ctx.strokeRect(...model.rect);ctx.setLineDash([]);}
+    if(model.raisedArea){ctx.strokeStyle=dark?'#eee':'#292929';ctx.lineWidth=2/scale;ctx.setLineDash([9/scale,5/scale]);ctx.stroke(model.raisedArea);ctx.setLineDash([]);}
     model.pins.forEach(([x,y],i)=>{
       const pos=ctx.getTransform().transformPoint({x,y});ctx.save();ctx.setTransform(dpr,0,0,dpr,0,0);
       const px=pos.x/dpr,py=pos.y/dpr;
-      ctx.strokeStyle=i?'#ffca88':'#cfff98';ctx.lineWidth=1.5;ctx.beginPath();ctx.moveTo(px,py);ctx.lineTo(px,py-19);ctx.stroke();
-      ctx.fillStyle=i?'#c88b4a':'#759b58';ctx.beginPath();ctx.arc(px,py-22,10,0,2*Math.PI);ctx.fill();
-      ctx.fillStyle='#fff';ctx.font='bold 11px Segoe UI';ctx.textAlign='center';ctx.fillText(i?'B':'A',px,py-18);ctx.restore();
+      ctx.strokeStyle=i?'#d1d1d1':'#ededed';ctx.lineWidth=1.5;ctx.beginPath();ctx.moveTo(px,py);ctx.lineTo(px,py-19);ctx.stroke();
+      ctx.fillStyle=i?'#939393':'#8e8e8e';ctx.beginPath();ctx.arc(px,py-22,10,0,2*Math.PI);ctx.fill();
+      ctx.fillStyle='#ffffff';ctx.font='bold 11px Segoe UI';ctx.textAlign='center';ctx.fillText(i===0?'A':i===model.pins.length-1?'B':String(i),px,py-18);ctx.restore();
     });
   }
   function frame(now){
@@ -213,7 +249,7 @@ export function constructionDisplay() {
   }
   function refresh(){stop();if(!active||document.hidden)return;draw(performance.now());if(!reduce.matches&&motion&&model&&!model.empty)raf=requestAnimationFrame(frame);}
   function update(next){
-    const input=next.visual;
+    const input=next.visual||next.request&&{request:next.request};
     if(job?.id!==next.id||input!==inputRef){model=prepared(input);inputRef=input;}
     job=next;progress=Number.isFinite(next.progress)?clamp(next.progress,0,100):0;
     const stage=String(next.stage || '等待任务开始');
@@ -221,13 +257,13 @@ export function constructionDisplay() {
     if(phase<0)phase=progress>=85?3:progress>=35?2:progress>=12?1:0;
     const isWait=/等待|网络|重试|下载|请求|读取在线|在线数据/.test(stage);
     motion=!next.sendingCancel&&!/cancel/.test(next.status);
-    el('construction-mode').textContent=modes[next.request?.mode] || '工程构建';
+    el('construction-mode').textContent=next.request?.mode==='area'?(next.request.route_mode==='manual'?'全路网 · 指定走线':'全路网 · 自由漫游'):modes[next.request?.mode] || '工程构建';
     el('construction-name').textContent=next.name;el('construction-stage').textContent=stage;
     el('construction-percent').textContent=Number.isFinite(next.progress)?Math.round(progress)+'%':'—';
     el('construction-state').textContent=next.status==='queued'?'已排队':/cancel/.test(next.status)?'正在取消':isWait?'正在等待数据':'正在构建';
     const elevation=model.surface?' · 高程 '+Math.round(model.surface.min)+'–'+Math.round(model.surface.max)+' m':'';
-    el('construction-source').textContent=(model.empty?'等待工程几何数据':model.paths.length?'已规划路线 · '+(model.sourceName || '在线路由'):model.request.mode==='area'&&model.roads.length?'选区内道路 · '+(model.sourceName || 'OpenStreetMap'):model.surface?'本次构建的高程采样':model.relief?'真实样区高程 · Mapzen Terrain Tiles':'选定范围 · WGS 84')+elevation;
-    el('construction-context').textContent=model.empty?'读取成功后显示工程预览。':model.paths.length?'线路沿已规划的道路绘制，完成后可查看实际三维模型。':model.request.mode==='route'||model.request.mode==='roundtrip'?'当前显示所选端点，等待道路数据。':model.roads.length?'选区边界与现有 OSM 路网。完成后可查看实际三维模型。':'当前显示选区边界。完成后可查看实际三维模型。';
+    el('construction-source').textContent=(model.empty?'等待工程几何数据':model.paths.length?(model.request?.mode==='area'?'选区路网与走线 · ':model.request?.route_mode==='manual'?'自定义道路走线 · ':'导航路线 · ')+(model.sourceName || 'OpenStreetMap'):model.request.mode==='area'&&model.roads.length?'选区内道路 · '+(model.sourceName || 'OpenStreetMap'):model.surface?'本次构建的高程采样':model.relief?'真实样区高程 · Mapzen Terrain Tiles':'选定范围 · WGS 84')+elevation;
+    el('construction-context').textContent=model.empty?'读取成功后显示工程预览。':model.paths.length?(model.request?.mode==='area'?'选区内道路和分支均保留，亮线表示指定驾驶路线。':model.flatArea?'显示本次构建的道路与地形覆盖范围。':'沿实际道路显示待建范围，正在读取地形数据。'):model.request.mode==='route'||model.request.mode==='roundtrip'?'当前显示所选端点，等待道路数据。':model.roads.length?'显示实际选区边界和区域道路，可自由选择行驶方向。':'当前显示选区边界。完成后可查看实际三维模型。';
     chips.forEach((item,i)=>{item.className=i===phase?'current':i<phase?'done':'';});
     const badges=el('construction-facilities'),flags=next.request?.settings || {},names=[];
     if(flags.vegetation)names.push('植被');if(flags.guardrails)names.push('护栏');

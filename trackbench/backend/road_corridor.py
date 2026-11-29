@@ -1,8 +1,8 @@
 """Road width transitions, cross-sections and constrained shoulder breaklines."""
 
-from collections import Counter, defaultdict
+from collections import defaultdict
 from dataclasses import replace
-from math import acos, ceil, hypot, radians, sin
+from math import atan2, ceil, copysign, cos, hypot, radians, sin, tan
 
 from shapely import polygonize, get_parts
 from shapely.geometry import LineString, Point
@@ -12,42 +12,78 @@ from .progress import checkpoint
 from .road_profile import ease, key
 
 
-def rounded_alignments(roads):
-    """Round digitized bends within 45 cm while preserving network junctions."""
-    unique = {r.line.normalize().wkb:r.line.normalize() for r in roads}
-    uses = Counter(p for line in unique.values() for p in set(map(key,line.coords)))
-    for wkb,line in unique.items():
-        points = list(line.coords)
-        if len(points) <= 2 or line.is_ring:
-            continue
-        curve = [points[0]]
-        for a,b,c in zip(points,points[1:],points[2:]):
-            va, vc = (a[0]-b[0],a[1]-b[1]), (c[0]-b[0],c[1]-b[1])
-            la, lc = hypot(*va), hypot(*vc)
-            if min(la,lc)<.1 or uses[key(b)]>1:
-                curve.append(b)
-                continue
-            angle = acos(max(-1.,min(1.,-(va[0]*vc[0]+va[1]*vc[1])/(la*lc))))
-            if angle < radians(2):
-                curve.append(b)
-                continue
-            cut = min(.42*la,.42*lc,8.,.9/sin(angle/2))
-            before = (b[0]+cut*va[0]/la,b[1]+cut*va[1]/la)
-            after = (b[0]+cut*vc[0]/lc,b[1]+cut*vc[1]/lc)
-            n = max(2,ceil(angle/radians(4)))
-            for j in range(n+1):
-                t = j/n
-                curve.append(tuple((1-t)**2*before[k]+2*(1-t)*t*b[k]+t*t*after[k] for k in (0,1)))
-        unique[wkb] = LineString([*curve,points[-1]])
+def _bend(a, b, c, width, extent):
+    """Circular fillet tangent to both approaches; constrain its offset to the lane."""
+    ux, uz = b[0]-a[0], b[1]-a[1]
+    vx, vz = c[0]-b[0], c[1]-b[1]
+    first, second = hypot(ux, uz), hypot(vx, vz)
+    if min(first, second) < .1:
+        return (b,)
+    ux, uz, vx, vz = ux/first, uz/first, vx/second, vz/second
+    angle = atan2(ux*vz-uz*vx, ux*vx+uz*vz)
+    if abs(angle) < radians(3) or abs(angle) > radians(176):
+        return (b,)
+    half = abs(angle)/2
+    trim = min(.44*first, .44*second, 24., max(5., 1.8*width)*tan(half),
+               max(.8, .44*width)/tan(half/2))
+    # An even number lets two neighbouring OSM ways share the exact middle station.
+    steps = 2*max(1, ceil(abs(angle)/radians(12)))
+    sign = copysign(1, angle)
+    for _ in range(7):
+        radius = trim/tan(half)
+        x, z = b[0]-trim*ux, b[1]-trim*uz
+        cx, cz = x-sign*uz*radius, z+sign*ux*radius
+        rx, rz = x-cx, z-cz
+        arc = [(cx+rx*cos(angle*j/steps)-rz*sin(angle*j/steps),
+                cz+rx*sin(angle*j/steps)+rz*cos(angle*j/steps)) for j in range(steps+1)]
+        arc[0], arc[-1] = (x, z), (b[0]+trim*vx, b[1]+trim*vz)
+        if extent is None or extent.covers(LineString(arc)):
+            return tuple(arc)
+        trim *= .5
+    return (b,)
+
+
+def rounded_alignments(roads, *, extent=None, protected=()):
+    """Round bends across OSM way boundaries while preserving branches, ends and direction."""
+    fixed = {key(p) for p in protected}
+    neighbours = defaultdict(set)
+    sizes = {}
+    for road in roads:
+        points = [key(p) for p in road.line.coords]
+        for a, b in zip(points, points[1:]):
+            if a != b:
+                neighbours[a].add(b)
+                neighbours[b].add(a)
+        for p in points:
+            sizes[p] = min(sizes.get(p, road.width), road.width)
+    curves = {}
+    for p, adj in neighbours.items():
+        if len(adj) == 2 and p not in fixed:
+            a, c = sorted(adj)
+            curves[p] = (a, c, _bend(a, p, c, sizes[p], extent))
     result = []
     for road in roads:
-        canonical = road.line.normalize()
-        line = unique[canonical.wkb]
-        if road.line.is_ring:
-            line = road.line
-        elif road.line.coords[0] != canonical.coords[0]:
-            line = line.reverse()
-        result.append(replace(road,line=line))
+        points = [key(p) for p in road.line.coords]
+        ring = road.line.is_ring
+        line = []
+        for i, p in enumerate(points):
+            record = curves.get(p)
+            if not record:
+                line.append(p)
+                continue
+            a, c, arc = record
+            before = points[i-1] if i else None
+            after = points[i+1] if i+1 < len(points) else None
+            if before is not None and after is not None and {before, after} != {a, c}:
+                line.append(p)
+                continue
+            if before == c or after == a:
+                arc = arc[::-1]
+            mid = len(arc)//2
+            line.extend(arc[mid:] if i == 0 else arc[:mid+1] if i+1 == len(points) else arc)
+        if ring:
+            line[-1] = line[0]
+        result.append(replace(road, line=LineString(line)))
     return result
 
 
@@ -158,7 +194,11 @@ def ground_cells(grid, hole, corridor, shoulder, blend, progress):
     if blend:
         distances.extend(shoulder + f*blend for f in (.24, .6, 1.))
     outline = corridor.simplify(.12, preserve_topology=True)
-    bands = [outline.buffer(d, quad_segs=4).simplify(.16, preserve_topology=True) for d in distances]
+    # The first ring is the edge of the level shoulder. Approximation here lets
+    # cut/fill interpolate back into the level strip on the inside of a bend.
+    bands = [corridor.buffer(shoulder, quad_segs=4)]
+    bands.extend(outline.buffer(d, quad_segs=4).simplify(.16, preserve_topology=True)
+                 for d in distances[1:])
     boundaries = [prep(band.boundary) for band in bands]
     hole_test = prep(hole)
     count = grid.cell_count()

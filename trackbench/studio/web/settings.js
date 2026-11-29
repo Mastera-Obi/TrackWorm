@@ -22,6 +22,24 @@ export function mapSettings() {
   const el=id=>document.getElementById(id);
   const quality=el('precision'),road=el('road-spacing'),terrain=el('terrain-spacing'),stops=el('precision-stops');
   const forest=forestControls(el('map-forest'),'map');
+  let presetsRoad=[],restoredRoad=null;
+  function paintMaterial(){
+    const selected=presetsRoad.find(m=>m.id===el('road-material').value);
+    const preview=selected?.preview_url?new URL(selected.preview_url,location.href):null;
+    const shown=preview?.origin===location.origin&&!el('road-material').closest('label').hidden;
+    el('material-swatch').hidden=!shown;
+    if(!shown)return;
+    const image=el('material-preview');image.src=preview.href;image.alt=selected.label+'路面纹理';
+    el('material-label').textContent=selected.label;el('material-description').textContent=selected.description||'';
+  }
+  async function loadMaterials(request){
+    const data=await request('/api/materials');presetsRoad=data.road || (data.materials || []).filter(m=>!m.kind||m.kind==='road');
+    const field=el('road-material'),value=restoredRoad||field.value;
+    if(presetsRoad.length)field.replaceChildren(...presetsRoad.map(m=>new Option(m.label,m.id)));
+    if([...field.options].some(o=>o.value===value))field.value=value;
+    paintMaterial();
+  }
+  el('road-material').addEventListener('change',()=>{restoredRoad=el('road-material').value;paintMaterial();});
   function paintQuality(){
     const index=presets.findIndex(p=>p.road===road.valueAsNumber&&p.terrain===terrain.valueAsNumber);
     const name=index<0?'自定义':presets[index].name;
@@ -38,13 +56,15 @@ export function mapSettings() {
     button.addEventListener('click',()=>applyPreset(index));stops.append(button);
   }
   quality.oninput=()=>applyPreset(Number(quality.value));road.oninput=terrain.oninput=paintQuality;
-  function updateVisibility(){el('ground-row').hidden=!el('include-terrain').checked;el('map-forest').hidden=!el('vegetation').checked;}
+  function updateVisibility(){paintMaterial();el('ground-row').hidden=!el('include-terrain').checked;el('map-forest').hidden=!el('vegetation').checked;}
   el('vegetation').onchange=updateVisibility;
   applyPreset(1);updateVisibility();
-  return {updateVisibility,
+  return {updateVisibility,loadMaterials,
     read(){const rule=forest.read();return {road_profile:el('road-profile').value,road_material:el('road-material').value,ground_material:el('ground-material').value,vegetation_density:rule.density,vegetation_distribution:rule.distribution};},
     restore(settings={}){
-      el('road-profile').value=settings.road_profile || 'flat';el('road-material').value=settings.road_material || 'asphalt';el('ground-material').value=settings.ground_material || 'grass';
+      el('road-profile').value=settings.road_profile || 'flat';restoredRoad=settings.road_material || 'asphalt';el('road-material').value=restoredRoad;el('ground-material').value=settings.ground_material || 'grass';
+      el('drive-width-min').value=settings.drive_width_min ?? 6;el('terrain-coverage').value=settings.terrain_coverage || 'auto';
+      el('corridor-threshold').value=settings.corridor_threshold_km ?? 10;el('corridor-radius').value=settings.corridor_radius_m ?? 150;
       forest.restore({density:settings.vegetation_density,distribution:settings.vegetation_distribution});
       road.value=settings.road_spacing ?? settings.road_step ?? presets[1].road;terrain.value=settings.terrain_spacing ?? settings.terrain_step ?? presets[1].terrain;
       paintQuality();updateVisibility();

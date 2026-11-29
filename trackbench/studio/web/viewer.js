@@ -2,11 +2,11 @@ const MAX_BYTES = 128 * 1024 * 1024;
 const HEADER_BYTES = 48;
 const BATCH_BYTES = 12;
 const VERTEX_BYTES = 24;
-const MATERIAL_COUNT = 10;
+const MATERIAL_COUNT = 12;
 const MAGIC = [84, 87, 66, 86, 73, 69, 87, 1];
 const FOV = Math.PI / 4;
 const TAN_HALF_FOV = Math.tan(FOV / 2);
-const BACKGROUND = [0.061, 0.085, 0.096];
+const previewBackground = () => document.documentElement.dataset.theme === 'dark' ? .075 : .92;
 const LIGHT_DIRECTION = [-0.53, 0.81, -0.25];
 const FALLBACK_FACE_LIMIT = 2100;
 const viewers = new WeakMap();
@@ -72,10 +72,15 @@ function parsePreview(buffer) {
         const at = HEADER_BYTES + BATCH_BYTES * i;
         const first = header.getUint32(at, true);
         const count = header.getUint32(at + 4, true);
-        const color = [8, 9, 10].map(offset => header.getUint8(at + offset) / 255);
+        let color = [8, 9, 10].map(offset => header.getUint8(at + offset) / 255);
         const material = header.getUint8(at + 11);
         if (first !== firstIndex || !count || count % 3 || first + count > indexCount || material >= MATERIAL_COUNT) {
             throw new Error("3D 预览材质批次无效。");
+        }
+        // Older TWBVIEW files store tinted soil, road paint and rails directly in the batch.
+        if (material !== 4 && material !== 5) {
+            const tone = .2126 * color[0] + .7152 * color[1] + .0722 * color[2];
+            color = [tone, tone, tone];
         }
         batches.push({first, count, color, material});
         firstIndex += count;
@@ -184,7 +189,8 @@ function webglPainter(gl, scene) {
         maxSize: Math.min(size[0], size[1], gl.getParameter(gl.MAX_RENDERBUFFER_SIZE)),
         paint(frame) {
             gl.viewport(0, 0, frame.width, frame.height);
-            gl.clearColor(...BACKGROUND, 1);
+            const bg=previewBackground();
+            gl.clearColor(bg,bg,bg,1);
             gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
             gl.enable(gl.DEPTH_TEST);
             gl.disable(gl.CULL_FACE);
@@ -237,7 +243,7 @@ function canvasPainter(canvas, scene) {
         maxSize: 4096,
         paint(frame) {
             const width = frame.width, height = frame.height;
-            ctx.fillStyle = "#101619";
+            ctx.fillStyle = document.documentElement.dataset.theme==="dark"?"#131313":"#ebebeb";
             ctx.fillRect(0, 0, width, height);
             const focal = height / (2 * TAN_HALF_FOV);
             const visible = [];
@@ -430,6 +436,8 @@ function connectCanvas(canvas, scene) {
         });
     }
     const observer = new ResizeObserver(invalidate);
+    const themeObserver = new MutationObserver(invalidate);
+    themeObserver.observe(document.documentElement, {attributes: true, attributeFilter: ["data-theme"]});
     observer.observe(canvas);
     reset();
     return {
@@ -441,6 +449,7 @@ function connectCanvas(canvas, scene) {
             if (pendingFrame !== undefined) cancelAnimationFrame(pendingFrame);
             if (pointer && canvas.hasPointerCapture(pointer.id)) canvas.releasePointerCapture(pointer.id);
             observer.disconnect();
+            themeObserver.disconnect();
             for (const remove of handlers) remove();
             painter.dispose();
             canvas.style.touchAction = initialTouchAction;

@@ -66,6 +66,27 @@ def _request_tile(request):
 
 
 class ElevationTests(unittest.TestCase):
+    def test_full_lower_resolution_cache_recovers_from_tile_outage(self):
+        bounds = (22.55,114.23,22.551,114.231)
+        png = _terrarium_png(lambda x,y: _rgb(183))
+        endpoint = "https://example.invalid/tiles/{z}/{x}/{y}.png"
+        with patch("trackbench.backend.elevation.urlopen", side_effect=lambda *a,**k: io.BytesIO(png)):
+            coarse = fetch_elevation(bounds,self.path,max_zoom=10,endpoint=endpoint)
+        with patch("trackbench.backend.elevation.urlopen",side_effect=HTTPError(endpoint,404,"absent",{},None)):
+            fallback = fetch_elevation(bounds,self.path,max_zoom=13,endpoint=endpoint)
+        self.assertEqual(fallback.provenance["requested_zoom"],13)
+        self.assertEqual(fallback.provenance["resolution_source"],"complete_cached_fallback")
+        self.assertEqual(fallback.provenance["tiles"],coarse.provenance["tiles"])
+        self.assertEqual(fallback.height(22.5505,114.2305),183)
+
+    def test_gateway_failure_is_retried_before_using_cached_lower_resolution(self):
+        png = _terrarium_png(lambda x,y: _rgb(24))
+        with patch("trackbench.backend.elevation.urlopen",
+                   side_effect=[HTTPError("https://example.invalid",502,"bad gateway",{},None),io.BytesIO(png)]) as fetch:
+            source = fetch_elevation((22.55,114.23,22.551,114.231),self.path,max_zoom=0)
+        self.assertEqual(fetch.call_count,2)
+        self.assertEqual(source.height(22.5505,114.2305),24)
+
     def test_default_mapzen_repairs_a_narrow_false_depression_and_keeps_raw_png(self):
         zoom, x, y, col, row = 15, 17000, 13000, 128, 128
         width = 2 ** zoom * 256

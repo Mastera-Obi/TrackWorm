@@ -12,13 +12,14 @@ from .pipeline import MODES
 from .scene import SceneSettings
 
 
-MAX_BODY = 32 * 1024
+MAX_BODY = 128 * 1024
 BUILD_FIELDS = {
     "mode", "name", "track_id", "bounds", "start", "end", "start_match", "end_match",
     "scene_padding", "network_padding", "terrain", "road_scope", "settings", "formats",
+    "polygon", "waypoints", "route_mode",
 }
 PLAN_FIELDS = {"start", "end", "bounds", "roundtrip", "scene_padding", "network_padding",
-               "start_match", "end_match"}
+               "start_match", "end_match", "polygon", "waypoints", "route_mode"}
 SETTING_FIELDS = {field.name for field in fields(SceneSettings)}
 
 

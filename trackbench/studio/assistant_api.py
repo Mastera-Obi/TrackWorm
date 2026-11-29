@@ -183,6 +183,7 @@ class Assistant:
                     "vegetation_count",
                     "vegetation_density",
                     "vegetation_distribution",
+                    "drive_mode", "network_length_m", "route_lengths_m", "drive_width_min",
                     "mesh_faces",
                     "mode",
                 )

@@ -143,8 +143,9 @@ class SurfaceTests(unittest.TestCase):
     def test_materials_in_all_exports_and_standalone_obj_bundle(self):
         roads = network([("one",[(-95,0),(95,0)],{})])
         keys = [*ROAD_MATERIALS.values(),*GROUND_MATERIALS.values()]
-        self.assertEqual(len({sha256(surface_dds(k)).digest() for k in keys}),6)
-        self.assertEqual(len({sha256(surface_png(k)).digest() for k in keys}),6)
+        self.assertTrue({"road","terrain","road_gravel","road_concrete","ground_earth","ground_rock"} <= set(keys))
+        self.assertEqual(len({sha256(surface_dds(k)).digest() for k in keys}),len(keys))
+        self.assertEqual(len({sha256(surface_png(k)).digest() for k in keys}),len(keys))
         with TemporaryDirectory() as directory:
             dest = Path(directory)
             model, reports = build_scene(REGION,HEIGHTS,network=roads,

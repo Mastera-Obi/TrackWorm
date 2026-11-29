@@ -16,12 +16,12 @@ from .project import Project, load_project, save_project
 from .route import demo_route, load_route, looks_closed
 
 
-BASE = "#0e151d"
-PANEL = "#17212b"
-INPUT = "#202e3a"
-TEXT = "#d8e9ee"
-MUTED = "#9bb0bb"
-ACCENT = "#5cdde4"
+BASE = "#f7f7f7"
+PANEL = "#ffffff"
+INPUT = "#eeeeee"
+TEXT = "#171717"
+MUTED = "#595959"
+ACCENT = "#202020"
 FONT = "Microsoft YaHei UI"
 
 
@@ -77,16 +77,16 @@ class Workbench(tk.Tk):
         style.configure("SubTitle.TLabel", background=BASE, foreground=MUTED, font=("Bahnschrift", 10))
         style.configure("Metric.TLabel", background=PANEL, foreground=TEXT, font=("Bahnschrift", 19))
         style.configure("Action.TButton", background=INPUT, foreground=TEXT,
-                        bordercolor="#32424c", padding=(11, 8), focusthickness=0)
-        style.map("Action.TButton", background=[("active", "#2c4151")],
-                  foreground=[("disabled", "#748894")])
-        style.configure("Main.TButton", background=ACCENT, foreground="#11212a",
+                        bordercolor="#bbbbbb", padding=(11, 8), focusthickness=0)
+        style.map("Action.TButton", background=[("active", "#dfdfdf")],
+                  foreground=[("disabled", "#666666")])
+        style.configure("Main.TButton", background=ACCENT, foreground="#ffffff",
                         bordercolor=ACCENT, padding=(13, 9), focusthickness=0,
                         font=(FONT, 10, "bold"))
-        style.map("Main.TButton", background=[("disabled", "#314451"), ("active", "#8ae9ec")],
-                  foreground=[("disabled", "#94aab1")])
+        style.map("Main.TButton", background=[("disabled", "#dddddd"), ("active", "#18bca9")],
+                  foreground=[("disabled", "#676767")])
         style.configure("Field.TSpinbox", fieldbackground=INPUT, foreground=TEXT,
-                        arrowcolor=ACCENT, selectbackground="#344d64", bordercolor="#32424c", padding=5)
+                        arrowcolor=ACCENT, selectbackground="#d7d7d7", bordercolor="#bbbbbb", padding=5)
         style.configure("Panel.TCheckbutton", background=PANEL, foreground=TEXT,
                         indicatorbackground=INPUT, indicatorcolor=INPUT)
         style.map("Panel.TCheckbutton", background=[("active", PANEL)],

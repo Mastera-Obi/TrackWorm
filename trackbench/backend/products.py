@@ -395,9 +395,17 @@ def export_products(model: TrackModel, output_dir: Path, metadata: dict, *, trac
     directory = Path(output_dir).resolve()
     directory.mkdir(parents=True, exist_ok=True)
     result = {"track_id": content_id, "skipped": {}}
+    from ..cartography import render_maps
+    layouts = _drive_layouts(model, metadata)
+    artwork = render_maps(layouts["outbound"] if layouts else model, metadata, progress=progress)
     files = []
     with tempfile.TemporaryDirectory(prefix=".trackbench-", dir=directory) as temp:
         stage = Path(temp)
+        for key, suffix in (("minimap","map"), ("poster","cover")):
+            image = stage / f"{content_id}.{suffix}.png"
+            image.write_bytes(artwork[key])
+            result[key] = {"path": str(directory / image.name)}
+            files.append(image)
         for index, fmt in enumerate(requested):
             portion = 78 / len(requested)
             step = section(progress, 18 + portion * index, 18 + portion * (index + 1))
@@ -409,7 +417,7 @@ def export_products(model: TrackModel, output_dir: Path, metadata: dict, *, trac
                     result["skipped"][fmt] = "Assetto Corsa needs a driving route with road geometry"
                     continue
                 file = stage / f"{content_id}.zip"
-                details = export_ac(model, file, content_id, layouts=_drive_layouts(model, metadata), progress=step)
+                details = export_ac(model, file, content_id, layouts=layouts, progress=step, metadata=metadata, artwork=artwork)
                 prefix = f"content/tracks/{content_id}/"
                 with zipfile.ZipFile(file, "a") as package:
                     _zip_write(package, prefix + "DATA_SOURCES.json", metadata_data)

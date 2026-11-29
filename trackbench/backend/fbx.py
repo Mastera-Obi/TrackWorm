@@ -13,7 +13,7 @@ import zlib
 from ..export import _staged_path
 from ..geometry import Mesh, TrackModel
 from ..kn5 import surface_png
-from ..materials import MATERIALS
+from ..materials import MATERIALS, is_road, shader_settings
 from .progress import checkpoint, update
 
 
@@ -165,13 +165,18 @@ def _geometry(mesh: Mesh, uid: _Id):
 
 def _material(material, uid):
     color = tuple(channel / 255 for channel in MATERIALS[material][1])
+    _, lighting = shader_settings(material)
     return _Node("Material", (uid, material + "\0\1Material", ""), (
         _leaf("Version", 102),
-        _leaf("ShadingModel", "lambert"),
+        _leaf("ShadingModel", "phong"),
         _leaf("MultiLayer", 0),
         _Node("Properties70", children=(
             _property("DiffuseColor", "Color", "", "A", *color),
             _property("DiffuseFactor", "double", "Number", "", 1.0),
+            _property("SpecularColor", "Color", "", "A", 1., 1., 1.),
+            _property("SpecularFactor", "double", "Number", "", lighting["ksSpecular"]),
+            _property("Shininess", "double", "Number", "", lighting["ksSpecularEXP"]),
+            _property("NormalMap", "Vector3D", "Vector", "A", 0., 0., 1.),
         )),
     ))
 
@@ -181,23 +186,26 @@ def _scene(meshes):
     material_ids = {key: _Id(i) for i, key in enumerate(sorted({m.material for m in meshes}), 2)}
     objects = [_material(key, uid) for key, uid in material_ids.items()]
     connections = []
-    for i, (key, material_id) in enumerate(material_ids.items()):
+    layers = [(key,uid,"diffuse","DiffuseColor") for key,uid in material_ids.items()]
+    layers.extend((key,uid,"normal_gl","NormalMap") for key,uid in material_ids.items() if is_road(key))
+    for i, (key, material_id, channel, property_name) in enumerate(layers):
         texture_id, video_id = _Id(50+i*2), _Id(51+i*2)
-        name = key + ".png"
+        image_id = key if channel == "diffuse" else key + "_nm"
+        name = image_id + ".png"
         objects.extend((
-            _Node("Video", (video_id, key + "\0\1Video", "Clip"), (
+            _Node("Video", (video_id, image_id + "\0\1Video", "Clip"), (
                 _leaf("Type", "Clip"), _leaf("Filename", name), _leaf("RelativeFilename", name),
-                _leaf("Content", surface_png(key)),
+                _leaf("Content", surface_png(key,channel)),
             )),
-            _Node("Texture", (texture_id, key + "\0\1Texture", ""), (
+            _Node("Texture", (texture_id, image_id + "\0\1Texture", ""), (
                 _leaf("Type", "TextureVideoClip"), _leaf("Version", 202),
-                _leaf("TextureName", key + "\0\1Texture"), _leaf("Media", key + "\0\1Video"),
+                _leaf("TextureName", image_id + "\0\1Texture"), _leaf("Media", image_id + "\0\1Video"),
                 _leaf("FileName", name), _leaf("RelativeFilename", name),
                 _Node("ModelUVTranslation", (0., 0.)), _Node("ModelUVScaling", (1., 1.)),
             )),
         ))
         connections.extend((_Node("C", ("OO", video_id, texture_id)),
-                            _Node("C", ("OP", texture_id, material_id, "DiffuseColor"))))
+                            _Node("C", ("OP", texture_id, material_id, property_name))))
     for i, mesh in enumerate(meshes, 100):
         geometry_id, model_id = _Id(2 * i), _Id(2 * i + 1)
         objects.append(_geometry(mesh, geometry_id))
@@ -230,8 +238,8 @@ def _scene(meshes):
             _leaf("Count", len(objects)),
             *(_Node("ObjectType", (name,), (_leaf("Count", count),))
               for name, count in (("Geometry", len(meshes)), ("Model", len(meshes)),
-                                  ("Material", len(material_ids)), ("Texture", len(material_ids)),
-                                  ("Video", len(material_ids)))),
+                                  ("Material", len(material_ids)), ("Texture", len(layers)),
+                                  ("Video", len(layers)))),
         )),
         _Node("Objects", children=tuple(objects)),
         _Node("Connections", children=tuple(connections)),

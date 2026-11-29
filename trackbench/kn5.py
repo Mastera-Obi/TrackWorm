@@ -1,14 +1,15 @@
-"""Native Assetto Corsa KN5 v5 static mesh export, using Python's standard library."""
+"""Native Assetto Corsa KN5 v5 static mesh export."""
 
 import math
 import operator
-import random
 import struct
-from functools import lru_cache
-import zlib
 
+import numpy as np
+
+from .backend.guardrail_collision import PavementIndex, guardrail_wall
 from .backend.progress import checkpoint, section, update
-from .materials import MATERIALS, is_road
+from .materials import MATERIALS, is_road, shader_settings
+from .surface_textures import surface_dds, surface_pixels, surface_png
 IDENTITY = (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)
 VERTEX = struct.Struct("<11f")
 TRIANGLE = struct.Struct("<3H")
@@ -20,104 +21,23 @@ def _string(value):
     return struct.pack("<I", len(data)) + data
 
 
-@lru_cache(maxsize=len(MATERIALS))
-def surface_pixels(material):
-    """Generate an original tile on a periodic lattice, in opaque BGRA."""
-    _, (red, green, blue), grain, _ = MATERIALS[material]
-    rng = random.Random(material)
-    side = 64
-    pixels = bytearray()
-    fields = {(x, z): rng.uniform(-1., 1.) for x in range(8) for z in range(8)}
-    stones = {(x, z): (rng.uniform(.15, .85), rng.uniform(.15, .85), rng.uniform(-15, 22))
-              for x in range(16) for z in range(16)}
-    for z in range(side):
-        for x in range(side):
-            ix, iz = x // 8, z // 8
-            u, v = (x % 8) / 8, (z % 8) / 8
-            u, v = u*u*(3 - 2*u), v*v*(3 - 2*v)
-            a = fields[ix, iz] * (1-u) + fields[(ix+1) % 8, iz] * u
-            b = fields[ix, (iz+1) % 8] * (1-u) + fields[(ix+1) % 8, (iz+1) % 8] * u
-            mottling = a * (1-v) + b * v
-            shade = rng.uniform(-grain, grain)
-            if material == "road":
-                shade += 4 * mottling + (rng.uniform(7, 21) if rng.random() < .12 else 0)
-            elif material == "road_concrete":
-                shade += 6*mottling + 2.5*math.cos(2*math.pi*z/4) - (10 if x == 0 else 0)
-            elif material == "road_gravel":
-                sx, sz = x / 4, z / 4
-                cx, cz = x // 4, z // 4
-                nearest = []
-                for dz in (-1, 0, 1):
-                    for dx in (-1, 0, 1):
-                        jx, jz, tint = stones[(cx+dx) % 16, (cz+dz) % 16]
-                        nearest.append((math.hypot(sx-cx-dx-jx, sz-cz-dz-jz), tint))
-                (d, tint), (next_d, _) = sorted(nearest)[:2]
-                shade = .26*shade + tint + 10*(.6-d) - 19*max(0., 1-(next_d-d)*8)
-            elif material == "terrain":
-                shade += 13*mottling + 5*math.sin(2*math.pi*(x+z*2)/8 + mottling)
-            elif material == "ground_earth":
-                shade += 19*mottling - 5*abs(math.sin(2*math.pi*(x-z)/32 + mottling))
-            elif material == "ground_rock":
-                strata = math.sin(2*math.pi*(x+2*z)/32 + 1.35*mottling)
-                shade += 19*mottling - 16*max(0., 1-abs(strata)*5) + 4*strata
-            pixels.extend((*(min(255, max(0, round(c + shade))) for c in (blue, green, red)), 255))
-    return side, bytes(pixels)
-
-
-@lru_cache(maxsize=len(MATERIALS))
-def surface_png(material):
-    side, bgra = surface_pixels(material)
-    rows = bytearray()
-    for z in range(side):
-        rows.append(0)
-        for x in range(side):
-            pos = (z*side + x)*4
-            rows.extend((bgra[pos+2], bgra[pos+1], bgra[pos]))
-
-    def chunk(kind, data):
-        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind+data))
-
-    info = struct.pack(">2I5B", side, side, 8, 2, 0, 0, 0)
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", info) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
-
-
-@lru_cache(maxsize=len(MATERIALS))
-def surface_dds(material):
-    """Create the KN5 diffuse map and its averaged mip pyramid."""
-    side, pixels = surface_pixels(material)
-    levels = bytearray(pixels)
-    size = side
-    while size > 1:
-        half = size // 2
-        small = bytearray()
-        for y in range(half):
-            for x in range(half):
-                top = (2 * y * size + 2 * x) * 4
-                bottom = top + size * 4
-                for k in range(4):
-                    small.append((pixels[top+k] + pixels[top+4+k] +
-                                  pixels[bottom+k] + pixels[bottom+4+k] + 2) // 4)
-        levels.extend(small)
-        size, pixels = half, small
-    header = [
-        124, 0x2100F, side, side, side * 4, 0, side.bit_length(), *([0] * 11),
-        32, 0x41, 0, 32, 0xFF0000, 0xFF00, 0xFF, 0xFF000000,
-        0x401008, 0, 0, 0, 0,
-    ]
-    return b"DDS " + struct.pack("<31I", *header) + levels
+def _texture_slots(material):
+    yield "txDiffuse", 0, material + ".dds", "diffuse"
+    if is_road(material):
+        yield "txNormal", 1, material + "_nm.dds", "normal"
 
 
 def _material_record(material):
-    props = {"ksAmbient": 0.42, "ksDiffuse": 0.62,
-             "ksSpecular": MATERIALS[material][3], "ksSpecularEXP": 28.0,
-             "ksEmissive": 0.0, "ksAlphaRef": 0.0}
-    out = bytearray(_string("Workbench_" + material) + _string("ksPerPixel"))
+    shader, props = shader_settings(material)
+    out = bytearray(_string("Workbench_" + material) + _string(shader))
     out.extend(struct.pack("<BBiI", 0, 0, 0, len(props)))
     for key, value in props.items():
         out.extend(_string(key))
         out.extend(struct.pack("<f36x", value))
-    out.extend(struct.pack("<I", 1) + _string("txDiffuse") + struct.pack("<I", 0))
-    out.extend(_string(material + ".dds"))
+    slots = list(_texture_slots(material))
+    out.extend(struct.pack("<I", len(slots)))
+    for name, index, file_name, _ in slots:
+        out.extend(_string(name) + struct.pack("<I", index) + _string(file_name))
     return out
 
 
@@ -150,10 +70,34 @@ def _chunks(mesh, progress=None):
         yield remap.keys(), indices
 
 
-def _mesh_record(name, mesh, vertex_ids, indices, material_id, progress=None):
+def _road_tangents(mesh, vertex_ids, indices):
+    """Area-weighted UV derivative, orthogonalised against the actual vertex normal."""
+    positions = np.asarray([mesh.positions[i] for i in vertex_ids], dtype=np.float64)
+    uvs = np.asarray([mesh.uvs[i] for i in vertex_ids], dtype=np.float64)
+    normals = np.asarray([mesh.normals[i] for i in vertex_ids], dtype=np.float64)
+    faces = np.frombuffer(indices, dtype="<u2").reshape(-1,3)
+    dp1, dp2 = positions[faces[:,1]]-positions[faces[:,0]], positions[faces[:,2]]-positions[faces[:,0]]
+    uv1, uv2 = uvs[faces[:,1]]-uvs[faces[:,0]], uvs[faces[:,2]]-uvs[faces[:,0]]
+    determinant = uv1[:,0]*uv2[:,1]-uv2[:,0]*uv1[:,1]
+    usable = np.abs(determinant) > 1.e-12
+    face_t = (dp1*uv2[:,1,None] - dp2*uv1[:,1,None]) / np.where(usable, determinant, 1.)[:,None]
+    area = np.linalg.norm(np.cross(dp1,dp2), axis=1)
+    length = np.linalg.norm(face_t,axis=1)
+    weighted = face_t * (np.where(usable,area,0.) / np.maximum(1.e-12,length))[:,None]
+    tangent = np.zeros_like(positions)
+    for corner in range(3):
+        np.add.at(tangent, faces[:,corner], weighted)
+    tangent -= normals * ((tangent*normals).sum(axis=1) / np.maximum(1.e-12,(normals*normals).sum(axis=1)))[:,None]
+    length = np.linalg.norm(tangent,axis=1)
+    tangent /= np.maximum(1.e-12,length)[:,None]
+    return tangent, length
+
+
+def _mesh_record(name, mesh, vertex_ids, indices, material_id, progress=None, *, visible=True):
     vertices = bytearray()
     low = [math.inf] * 3
     high = [-math.inf] * 3
+    uv_basis = _road_tangents(mesh,vertex_ids,indices) if is_road(mesh.material) else None
     for index, original in enumerate(vertex_ids):
         if index % 4096 == 0:
             checkpoint(progress)
@@ -163,20 +107,25 @@ def _mesh_record(name, mesh, vertex_ids, indices, material_id, progress=None):
         for k in range(3):
             low[k] = min(low[k], p[k])
             high[k] = max(high[k], p[k])
-        # Orthogonal unit tangent. ksPerPixel uses only the diffuse map.
         nx, ny, nz = n
-        tangent = (ny, -nx, 0.0) if abs(ny) >= abs(nz) else (nz, 0.0, -nx)
-        length = math.hypot(*tangent)
-        if length < 1e-8:
+        if math.hypot(nx,ny,nz) < 1e-8:
             raise ValueError(f"{mesh.name}: invalid vertex normal")
-        vertices.extend(VERTEX.pack(*p, *n, uv[0], -uv[1], *(v / length for v in tangent)))
+        if uv_basis is not None and uv_basis[1][index] > 1.e-10:
+            tangent = uv_basis[0][index]
+        else:
+            direction = (ny,-nx,0.) if abs(ny) >= abs(nz) else (nz,0.,-nx)
+            length = math.hypot(*direction)
+            tangent = tuple(v/length for v in direction)
+        vertices.extend(VERTEX.pack(*p, *n, uv[0], -uv[1], *tangent))
     center = tuple((a + b) / 2 for a, b in zip(low, high))
     radius = math.dist(center, high)
     # Zero LOD distances select the engine's ordinary, unbounded track mesh.
     return b"".join((
-        _node_header(2, name), struct.pack("<BBBI", mesh.material == "rail", 1, 0, len(vertex_ids)),
+        # Stock collision-only walls keep the active and visible flags set and
+        # clear the independent renderable flag at the end of the mesh record.
+        _node_header(2, name), struct.pack("<BBBI", mesh.material == "rail" and visible, 1, 0, len(vertex_ids)),
         vertices, struct.pack("<I", len(indices) // 2), indices,
-        struct.pack("<II6fB", material_id, 0, 0.0, 0.0, *center, radius, 1),
+        struct.pack("<II6fB", material_id, 0, 0.0, 0.0, *center, radius, visible),
     ))
 
 
@@ -190,10 +139,12 @@ def write_kn5(track, markers, stream, *, geometry=True, progress=None):
     for key in used:
         if key not in MATERIALS:
             raise ValueError(f"Unknown material: {key}")
-    stream.write(b"sc6969" + struct.pack("<II", 5, len(used)))
-    for key in used:
-        texture = surface_dds(key)
-        stream.write(struct.pack("<I", 1) + _string(key + ".dds") + struct.pack("<I", len(texture)))
+    textures = [(key, slot) for key in used for slot in _texture_slots(key)]
+    stream.write(b"sc6969" + struct.pack("<II", 5, len(textures)))
+    for key, (_, _, file_name, channel) in textures:
+        checkpoint(progress)
+        texture = surface_dds(key, channel)
+        stream.write(struct.pack("<I", 1) + _string(file_name) + struct.pack("<I", len(texture)))
         stream.write(texture)
     stream.write(struct.pack("<I", len(used)))
     for key in used:
@@ -207,18 +158,27 @@ def write_kn5(track, markers, stream, *, geometry=True, progress=None):
     meshes = vertices = triangles = 0
     total = sum(len(mesh.triangles) for mesh in scene_meshes)
     done = 0
+    pavement = None
     for mesh_index, mesh in enumerate(scene_meshes):
         count = len(mesh.triangles)
         if not count:
             continue
         step = section(progress, 100 * done / total, 100 * (done + count) / total)
-        for part, (ids, indices) in enumerate(_chunks(mesh, step)):
-            key = mesh.material
-            name = f"{MATERIALS[key][0]}_{mesh_index:03}_{part:03}"
-            stream.write(_mesh_record(name, mesh, ids, indices, used.index(key), step))
-            meshes += 1
-            vertices += len(ids)
-            triangles += len(indices) // 6
+        key = mesh.material
+        wall = None
+        if key == "rail":
+            if pavement is None:
+                pavement = PavementIndex(m for m in scene_meshes if is_road(m.material))
+            wall = guardrail_wall(mesh, step, pavement=pavement)
+        draws = [(mesh, MATERIALS[key][0], True)] if wall is None else [
+            (mesh, "GUARDRAIL", True), (wall, "1WALL", False)]
+        for draw, prefix, visible in draws:
+            for part, (ids, indices) in enumerate(_chunks(draw, step)):
+                name = f"{prefix}_{mesh_index:03}_{part:03}"
+                stream.write(_mesh_record(name, draw, ids, indices, used.index(key), step, visible=visible))
+                meshes += 1
+                vertices += len(ids)
+                triangles += len(indices) // 6
         done += count
     end = stream.tell()
     stream.seek(count_offset)

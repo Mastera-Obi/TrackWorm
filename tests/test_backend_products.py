@@ -144,7 +144,10 @@ class ExportProductTests(unittest.TestCase):
                 entry.read_bytes() == (output / "b" / entry.name).read_bytes()
                 for entry in (output / "a").iterdir()
             ]
-            self.assertEqual(matches, [True] * 6)
+            original = {p.name for p in (output / "a").iterdir()}
+            self.assertEqual(original, {p.name for p in (output / "b").iterdir()})
+            self.assertTrue({"same.twproj","same.zip","same.obj","same.fbx","same.cover.png","same.map.png"} <= original)
+            self.assertTrue(all(matches))
 
     def test_failed_converter_leaves_previous_exports_intact(self):
         with tempfile.TemporaryDirectory() as work:

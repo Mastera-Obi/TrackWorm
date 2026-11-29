@@ -18,6 +18,8 @@ import zipfile
 ID = re.compile(r"[a-f0-9]{32}")
 FORMATS = {
     "project": ".twproj",
+    "minimap": ".map.png",
+    "poster": ".cover.png",
     "ac": ".zip",
     "obj": ".obj",
     "obj_bundle": ".obj.zip",
@@ -155,12 +157,16 @@ class ProjectLibrary:
                 "bounds": scene["bounds"],
                 "road_scope": scene.get("road_scope") or "all",
             }
-        elif mode in ("route", "roundtrip") and isinstance(metadata.get("map"), dict):
+        if req and scene.get("polygon"):
+            req["polygon"] = scene["polygon"]
+        if (mode in ("route", "roundtrip") or scene.get("drive_mode")=="area_with_route") and isinstance(metadata.get("map"), dict):
             features = metadata["map"].get("features", [])
             props = features[0].get("properties", {}) if features else {}
             a, b = props.get("from", {}), props.get("to", {})
             if all(k in point for point in (a, b) for k in ("lat", "lon")):
-                req = {"mode": mode, "name": name, "start": [a["lat"], a["lon"]], "end": [b["lat"], b["lon"]]}
+                req = {**(req or {}), "mode": mode, "name": name, "start": [a["lat"], a["lon"]], "end": [b["lat"], b["lon"]]}
+                if scene.get("drive_mode") in ("manual","area_with_route"):
+                    req.update(route_mode="manual", waypoints=[[p["lat"],p["lon"]] for p in props.get("waypoints",[])])
         if req is not None:
             sets = metadata.get("settings", {})
             req["settings"] = {
@@ -172,7 +178,8 @@ class ProjectLibrary:
                     ("guardrails", "guardrails"),
                     ("vegetation", "vegetation"),
                     *((key, key) for key in ("vegetation_density", "vegetation_distribution", "road_profile",
-                                             "road_material", "ground_material", "max_grade", "smoothing", "side_blend")),
+                                             "road_material", "ground_material", "max_grade", "smoothing", "side_blend", "drive_width_min",
+                                             "terrain_coverage","corridor_threshold_km","corridor_radius_m")),
                 )
                 if k in sets
             }
@@ -397,6 +404,11 @@ class ProjectLibrary:
                     )
                 except OSError:
                     continue
+            if record["has_project"]:
+                for key, title in (("poster","CM 封面"),("minimap","游戏小地图")):
+                    if key not in files:
+                        record["files"].append({"format":key, "name":title+".png", "size":None,
+                                                "url":f"/api/projects/{ident}/files/{key}"})
             if data.get("preview"):
                 record["preview_url"] = f"/api/projects/{ident}/preview"
             if data.get("preview_error"):

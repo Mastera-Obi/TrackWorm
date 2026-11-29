@@ -8,16 +8,15 @@ import math
 import os
 import re
 import shutil
-import struct
 import tempfile
 import unicodedata
 import zipfile
-import zlib
 from pathlib import Path
 
 from .backend.progress import checkpoint, section, update
+from .cartography import drive_mode, render_maps
 from .kn5 import surface_png, write_kn5
-from .materials import MATERIALS, PHYSICS
+from .materials import MATERIALS, PHYSICS, is_road, shader_settings
 
 
 def _track_id(name, explicit):
@@ -94,9 +93,11 @@ def _markers(track):
 def _surfaces(meshes):
     records = []
     used = {mesh.material for mesh in meshes if mesh.triangles}
+    keys = set()
     for material, (key, friction, dirt, valid) in PHYSICS.items():
-        if material not in used:
+        if material not in used or key in keys:
             continue
+        keys.add(key)
         values = {
             "KEY": key, "FRICTION": friction, "DAMPING": 0, "WAV": "", "WAV_PITCH": 0,
             "FF_EFFECT": "NULL", "DIRT_ADDITIVE": dirt,
@@ -107,57 +108,22 @@ def _surfaces(meshes):
     return "\n\n".join(records) + "\n"
 
 
-def _map_image(track, preview, progress=None):
-    """Render the route for the launcher without an image library or downloaded assets."""
-    width, height = (640, 360) if preview else (256, 256)
-    bg = bytes((29, 41, 45, 255) if preview else (0, 0, 0, 0))
-    pixels = bytearray(bg * (width * height))
-    xmin = min(p[0] for p in track.centerline)
-    xmax = max(p[0] for p in track.centerline)
-    zmin = min(p[2] for p in track.centerline)
-    zmax = max(p[2] for p in track.centerline)
-    scale = min(width * 0.84 / max(xmax-xmin, 0.001), height * 0.81 / max(zmax-zmin, 0.001))
-    def screen(p):
-        return (round(width/2 + (p[0] - (xmin+xmax)/2)*scale),
-                round(height/2 + (p[2] - (zmin+zmax)/2)*scale))
-    def dot(x, y, radius, color):
-        for dy in range(-radius, radius + 1):
-            for dx in range(-radius, radius + 1):
-                if dx*dx + dy*dy <= radius*radius and 0 <= x+dx < width and 0 <= y+dy < height:
-                    at = ((y+dy)*width + x+dx)*4
-                    pixels[at:at+4] = color
-    route = bytes((210, 232, 225, 255) if preview else (255, 255, 255, 255))
-    last = screen(track.centerline[0])
-    dot(*last, 2, route)
-    for index, point in enumerate(track.centerline[1:]):
-        if index % 256 == 0:
-            checkpoint(progress)
-        new = screen(point)
-        dx, dy = new[0]-last[0], new[1]-last[1]
-        steps = max(abs(dx), abs(dy))
-        for k in range(1, steps+1):
-            dot(last[0]+round(dx*k/steps), last[1]+round(dy*k/steps), 2, route)
-        last = new
-    if preview:
-        dot(*screen(track.centerline[0]), 5, bytes((244, 177, 71, 255)))
-    def block(key, data):
-        return struct.pack(">I", len(data)) + key + data + struct.pack(">I", zlib.crc32(key + data))
-    stride = width*4
-    image = b"".join(b"\0" + pixels[y:y+stride] for y in range(0, len(pixels), stride))
-    return (b"\x89PNG\r\n\x1a\n" + block(b"IHDR", struct.pack(">2I5B", width,height,8,6,0,0,0)) +
-            block(b"IDAT", zlib.compress(image, 7)) + block(b"IEND", b""))
-
-
-def _ui_information(track, progress=None):
-    ui = {"name": track.name, "description": "Procedurally generated practice route.",
-          "tags": ["circuit" if track.closed else "point-to-point", "practice"],
-          "length": str(round(track.length)), "width": f"{track.width:g}", "pitboxes": "1"}
-    if not track.closed:
+def _ui_information(track, metadata, artwork):
+    scene = (metadata or {}).get("scene", {})
+    mode = drive_mode(scene)
+    area = mode in ("free_roam", "area_with_route")
+    name = ("全路网 · " if area else "") + track.name
+    description = {"free_roam":"自由漫游，可驾驶整个所选区域的路网。",
+                   "area_with_route":"从 A 点沿选定路线前往 B 点，沿途可进入支路。",
+                   "manual":"按指定途经点生成的 A/B 路线。"}.get(mode,"A/B 赛道练习。")
+    metres = scene.get("network_length_m", track.length) if mode == "free_roam" else track.length
+    ui = {"name": name, "description": description, "author": "Track Workbench",
+          "tags": ["freeroam" if area else "circuit" if track.closed else "point-to-point", "practice"],
+          "length": str(round(metres)), "width": f"{track.width:g}", "pitboxes": "1"}
+    if not track.closed and mode != "free_roam":
         ui["run"] = "point-to-point"
-    return {
-        "ui_track.json": json.dumps(ui, ensure_ascii=False, indent=2) + "\n",
-        "outline.png": _map_image(track, False, progress), "preview.png": _map_image(track, True, progress),
-    }
+    return {"ui_track.json": json.dumps(ui, ensure_ascii=False, indent=2) + "\n",
+            "outline.png": artwork["outline"], "preview.png": artwork["poster"]}
 
 
 def _models_ini(*files):
@@ -176,7 +142,7 @@ def _copy_into_archive(source, destination, progress):
         update(progress, 100 * source.tell() / total, "正在压缩 AC 赛道包")
 
 
-def export_ac(track, destination, track_id=None, *, layouts=None, progress=None):
+def export_ac(track, destination, track_id=None, *, layouts=None, progress=None, metadata=None, artwork=None):
     """Build an installable practice ZIP. Layouts may share one scene with separate markers."""
     content_id = _track_id(track.name, track_id)
     root = f"content/tracks/{content_id}/"
@@ -193,13 +159,17 @@ def export_ac(track, destination, track_id=None, *, layouts=None, progress=None)
             layout_markers[marker_file] = _markers(layout)
             entries[f"models_{key}.ini"] = _models_ini(scene_name, marker_file)
             entries[f"{key}/data/surfaces.ini"] = _surfaces(track.meshes)
-            info = _ui_information(layout, progress)
-            entries[f"{key}/map.png"] = info["outline.png"]
+            atlas = artwork if key == "outbound" and artwork else render_maps(layout, metadata, progress=progress)
+            info = _ui_information(layout, metadata, atlas)
+            entries[f"{key}/map.png"] = atlas["minimap"]
+            entries[f"{key}/data/map.ini"] = atlas["map_ini"]
             entries.update({f"ui/{key}/{name}": data for name, data in info.items()})
     else:
         markers = _markers(track)
+        atlas = artwork or render_maps(track, metadata, progress=progress)
         entries = {"models.ini": _models_ini(scene_name), "data/surfaces.ini": _surfaces(track.meshes),
-                   **{f"ui/{name}": data for name, data in _ui_information(track, progress).items()}}
+                   "map.png": atlas["minimap"], "data/map.ini": atlas["map_ini"],
+                   **{f"ui/{name}": data for name, data in _ui_information(track, metadata, atlas).items()}}
     with _staged_path(destination, ".zip") as stage:
         with tempfile.SpooledTemporaryFile(max_size=8*1024*1024) as model:
             stats = write_kn5(track, markers, model, progress=section(progress, 7, 88))
@@ -227,13 +197,14 @@ def export_ac(track, destination, track_id=None, *, layouts=None, progress=None)
 
 
 def export_obj(track, destination, *, progress=None, material_library=None):
-    """Write standard diffuse materials and keep per-vertex RGB in the standalone OBJ."""
+    """Write diffuse, relief and editable normals; keep RGB in standalone geometry."""
     destination = Path(destination)
     materials = list(dict.fromkeys(m.material for m in track.meshes if m.triangles))
     if material_library is None:
-        material_library = any(key.startswith(("road_","ground_")) for key in materials)
+        material_library = any(is_road(key) or key.startswith("ground_") for key in materials)
     library = destination.with_suffix(".mtl")
     textures = {key: destination.with_suffix(f".{key}.png") for key in materials} if material_library else {}
+    companions = [library.name] if material_library else []
     offset, triangles = 1, 0
     with _staged_path(destination, ".obj") as stage:
         with stage.open("w", encoding="utf-8", newline="\n") as f:
@@ -271,13 +242,25 @@ def export_obj(track, destination, *, progress=None, material_library=None):
             checkpoint(progress)
         blocks = []
         for key, target in textures.items():
-            color = " ".join(f"{channel/255:.5f}" for channel in MATERIALS[key][1])
-            blocks.append(f"newmtl {key}\nKd {color}\nmap_Kd {target.name}\n")
+            _, lighting = shader_settings(key)
+            spec = lighting["ksSpecular"]
+            block = (f"newmtl {key}\nKd 1 1 1\nKs {spec:.4f} {spec:.4f} {spec:.4f}\n"
+                     f"Ns {lighting['ksSpecularEXP']:.1f}\nillum 2\nmap_Kd {target.name}\n")
             with _staged_path(target, ".png") as texture:
                 texture.write_bytes(surface_png(key))
+            companions.append(target.name)
+            if is_road(key):
+                normal = destination.with_suffix(f".{key}_nm.png")
+                relief = destination.with_suffix(f".{key}_bump.png")
+                for path, channel in ((normal,"normal_gl"), (relief,"height")):
+                    with _staged_path(path, ".png") as staged_texture:
+                        staged_texture.write_bytes(surface_png(key,channel))
+                    companions.append(path.name)
+                block += f"norm {normal.name}\nmap_Bump -bm 0.004 {relief.name}\n"
+            blocks.append(block)
         if material_library:
             with _staged_path(library, ".mtl") as staged_library:
                 staged_library.write_text("\n".join(blocks), encoding="utf-8", newline="\n")
     update(progress, 100, "OBJ 模型已写出")
     return {"path": str(destination.resolve()), "triangles": triangles, "vertices": offset-1,
-            "companions": [library.name, *(path.name for path in textures.values())] if material_library else []}
+            "companions": companions}

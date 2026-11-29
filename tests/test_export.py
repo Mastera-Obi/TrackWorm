@@ -78,6 +78,14 @@ class ModelReader:
 
 
 class ExportTests(unittest.TestCase):
+    def test_guardrail_uses_native_wall_collision_outside_the_tyre_surface_table(self):
+        from trackbench.export import _surfaces
+        road = sample().meshes[0]
+        entries = configparser.ConfigParser()
+        wall = SimpleNamespace(name="1WALL_ROADSIDE",material="rail",triangles=road.triangles)
+        entries.read_string(_surfaces([road,wall]))
+        self.assertEqual({entries[section]["KEY"] for section in entries.sections()},{"ROAD"})
+
     def test_native_package(self):
         track = sample(True)
         with tempfile.TemporaryDirectory() as folder:
@@ -97,11 +105,13 @@ class ExportTests(unittest.TestCase):
                 self.assertEqual(surfaces["SURFACE_0"]["KEY"], "ROAD")
                 self.assertTrue(package.read(base+"ui/outline.png").startswith(b"\x89PNG"))
                 self.assertTrue(package.read(base+"ui/preview.png").startswith(b"\x89PNG"))
-        self.assertEqual(model.materials[0][1:], ("ksPerPixel", [("txDiffuse",0,"road.dds")]))
+        self.assertEqual(model.materials[0][1:], ("ksPerPixelNM", [("txDiffuse",0,"road.dds"),
+                                                                   ("txNormal",1,"road_nm.dds")]))
         dds = model.textures["road.dds"]
         self.assertEqual(dds[:4], b"DDS ")
-        self.assertEqual(struct.unpack_from("<II", dds, 12), (64,64))
-        self.assertEqual(len(dds), 128 + 4*sum(4**i for i in range(7)))
+        self.assertEqual(struct.unpack_from("<II", dds, 12), (512,512))
+        self.assertEqual(len(dds), 128 + 4*sum(4**i for i in range(10)))
+        self.assertEqual(len(model.textures["road_nm.dds"]), len(dds))
         self.assertEqual(sum(len(m[1])//3 for m in model.meshes.values()), 1)
         self.assertIn("AC_PIT_0", model.dummies)
         self.assertIn("AC_TIME_2_R", model.dummies)

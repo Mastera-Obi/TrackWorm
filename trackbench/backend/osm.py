@@ -980,3 +980,38 @@ def find_route(network: RoadNetwork, start: GeoPoint, end: GeoPoint, *, progress
             except _NoRoute:
                 continue
         raise
+
+
+def find_guided_route(network: RoadNetwork, anchors, *, progress=None) -> RoutePath:
+    """Trace a single user-defined driving line through fixed OSM segment snaps.
+
+    A closed-course custom line may traverse a drivable edge in either direction.
+    Separate OSM nodes at overpasses, access exclusions and clipped gaps stay intact.
+    """
+    segments = [replace(s, forward=True, backward=True) for s in _segments(network, progress)]
+    if not segments:
+        raise ValueError("选区内没有可吸附的机动车道路。")
+    nodes, splits, stops, offsets = dict(network.nodes), defaultdict(list), [], []
+    for i, anchor in enumerate(anchors):
+        snap = _snap(anchor, nodes, segments, progress)
+        label = "起点" if i == 0 else "终点" if i == len(anchors)-1 else f"途经点 {i}"
+        if snap.metres > 100:
+            raise ValueError(f"{label}距离选区内车行路 {snap.metres:.0f} 米，请移至道路 100 米以内。")
+        stop = _snap_name(snap, segments, nodes, splits, f"@guide-{i}")
+        if stops and stops[-1] == stop:
+            raise ValueError(f"{label}与前一个标记吸附到同一位置，请拉开两点。")
+        stops.append(stop)
+        offsets.append(round(snap.metres, 2))
+    graph = _graph(segments, splits, progress)
+    route_nodes, route_ways, length = [stops[0]], [], 0.
+    for i, (a, b) in enumerate(zip(stops, stops[1:])):
+        try:
+            leg = _shortest_path(graph, a, b, nodes, (), progress)
+        except _NoRoute as error:
+            raise ValueError(f"第 {i+1} 段沿已选机动车路网不连通，请调整标记或扩大选区。") from error
+        route_nodes.extend(leg.node_ids[1:])
+        route_ways.extend(leg.way_ids)
+        length += leg.length_m
+    return RoutePath(tuple(route_nodes), tuple(nodes[k] for k in route_nodes), tuple(route_ways), length,
+                     {"provider": "local-osm-guided", "waypoint_snap_distances_m": offsets,
+                      "ordered_snaps_wgs84": [[nodes[k].lat,nodes[k].lon] for k in stops]})

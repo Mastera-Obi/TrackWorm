@@ -179,7 +179,7 @@ class CancellationTests(unittest.TestCase):
                 self.assertEqual(status, 202)
                 ready = completed(server.studio.jobs, queued["id"], "ready")
                 self.assertEqual({item["format"] for item in ready["files"]},
-                                 {"project", "metadata", "attribution"})
+                                 {"project", "metadata", "attribution", "minimap", "poster"})
                 self.assertEqual(ready["progress"], 100)
             finally:
                 release.set()

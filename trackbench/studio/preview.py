@@ -18,13 +18,14 @@ HEADER = struct.Struct("<8sIII6fI")
 BATCH = struct.Struct("<IIBBBB")
 MAX_BYTES = 128 * 1024 * 1024
 PALETTE = {
-    "terrain": (93, 132, 103),
-    "road": (105, 120, 135),
-    "paint": (220, 229, 208),
-    "rail": (157, 180, 189),
+    "terrain": (162, 162, 162),
+    "road": MATERIALS["road"][1],
+    "paint": (230, 230, 230),
+    "rail": (171, 171, 171),
     "vegetation": (61, 125, 84),
     "bark": (129, 93, 65),
     **{key: MATERIALS[key][1] for key in ("road_concrete", "road_gravel", "ground_earth", "ground_rock")},
+    **{key: MATERIALS[key][1] for key in ("road_coarse", "road_patched")},
 }
 
 

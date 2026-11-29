@@ -6,16 +6,18 @@ import tkinter as tk
 from .materials import MATERIALS, is_ground
 
 
-BACKGROUND = "#101820"
-GRID = "#202d37"
-LABEL = "#89a0ad"
-ACCENT = "#5cdde4"
+BACKGROUND = "#f5f5f5"
+GRID = "#dfdfdf"
+LABEL = "#505050"
+ACCENT = "#18bca9"
 COLORS = {
-    "terrain": (65, 99, 74),
-    "road": (56, 64, 77),
-    "paint": (222, 231, 222),
-    "rail": (136, 165, 180),
-    **{key: MATERIALS[key][1] for key in ("road_concrete", "road_gravel", "ground_earth", "ground_rock")},
+    "terrain": (172, 172, 172),
+    "vegetation": (61, 125, 84), "bark": (129, 93, 65),
+    "road": MATERIALS["road"][1],
+    "paint": (224, 224, 224),
+    "rail": (152, 152, 152),
+    **{key: MATERIALS[key][1] for key in ("road_coarse","road_patched","road_concrete","road_gravel",
+                                          "ground_earth","ground_rock")},
 }
 
 
@@ -134,7 +136,7 @@ class TrackPreview(tk.Canvas):
         project, scale = self._world_transform(width, height)
         surfaces = []
         for mesh in self.model.meshes:
-            color = COLORS.get(mesh.material, (110, 128, 142))
+            color = COLORS.get(mesh.material, (128, 128, 128))
             positions = [project(point) for point in mesh.positions]
             for face in mesh.triangles:
                 triangle = [positions[index] for index in face]
@@ -155,20 +157,20 @@ class TrackPreview(tk.Canvas):
 
         route = [project(point) for point in self.model.centerline]
         points = [axis for x, y, _ in route for axis in (x, y)]
-        self.create_line(points, fill="#62e7e9", width=1)
+        self.create_line(points, fill=ACCENT, width=1)
         sx, sy, _ = route[0]
         self.create_oval(sx - 5, sy - 5, sx + 5, sy + 5, fill=ACCENT, outline=BACKGROUND, width=2)
         if self.playhead is not None and self.playhead < len(route):
             px, py, _ = route[self.playhead]
-            self.create_oval(px - 5, py - 5, px + 5, py + 5, fill="#f5ba72",
+            self.create_oval(px - 5, py - 5, px + 5, py + 5, fill="#404040",
                              outline=BACKGROUND, width=2)
 
         self.create_text(14, 13, anchor="nw", text="3D 地形" if self.oblique else "N ↑   俯视",
-                         fill="#ccdee3", font=("Microsoft YaHei UI", 10, "bold"))
+                         fill="#3a3a3a", font=("Microsoft YaHei UI", 10, "bold"))
         bar_m = max(1, round(92 / scale))
         x, y = 17, height - 23
-        self.create_line(x, y, x + bar_m * scale, y, fill="#c2dce2", width=2)
-        self.create_text(x, y - 5, anchor="sw", text=f"{bar_m} m", fill="#c2dce2",
+        self.create_line(x, y, x + bar_m * scale, y, fill="#484848", width=2)
+        self.create_text(x, y - 5, anchor="sw", text=f"{bar_m} m", fill="#484848",
                          font=("Consolas", 9))
         help_text = "拖动旋转 · 右键平移 · 滚轮缩放" if self.oblique else "拖动平移 · 滚轮缩放"
         self.create_text(width - 14, height - 15, text=help_text, anchor="se", fill=LABEL,
@@ -177,7 +179,7 @@ class TrackPreview(tk.Canvas):
 
 class HeightProfile(tk.Canvas):
     def __init__(self, parent, on_focus):
-        super().__init__(parent, background="#17212b", highlightthickness=0, height=112)
+        super().__init__(parent, background="#ffffff", highlightthickness=0, height=112)
         self.model = None
         self.on_focus = on_focus
         self.rail = None
@@ -193,7 +195,7 @@ class HeightProfile(tk.Canvas):
     def paint(self):
         self.delete("all")
         width, height = self.winfo_width(), self.winfo_height()
-        self.create_text(12, 10, text="纵剖面", fill="#d8ebef", anchor="nw",
+        self.create_text(12, 10, text="纵剖面", fill="#272727", anchor="nw",
                          font=("Microsoft YaHei UI", 10, "bold"))
         if self.model is None or width < 100:
             return
@@ -205,23 +207,23 @@ class HeightProfile(tk.Canvas):
         points = [(left + distance / length * (right - left),
                    bottom - (y - low) / change * (bottom - top))
                   for distance, y in zip(self.model.distances, ys)]
-        self.create_line(left, bottom, right, bottom, fill="#4b626d")
+        self.create_line(left, bottom, right, bottom, fill="#b8b8b8")
         self.create_text(8, top - 2, text=f"{high:.0f} m", anchor="nw", fill=LABEL,
                          font=("Consolas", 9))
         self.create_text(8, bottom - 8, text=f"{low:.0f} m", anchor="nw", fill=LABEL,
                          font=("Consolas", 9))
         bins = [axis for line in points for axis in line]
-        self.create_polygon([left, bottom, *bins, right, bottom], fill="#245158", outline="")
+        self.create_polygon([left, bottom, *bins, right, bottom], fill="#d8d8d8", outline="")
         self.create_line(bins, fill=ACCENT, width=2)
         self.create_text(right, bottom + 8, text=f"{length / 1000:.2f} km", anchor="ne",
                          fill=LABEL, font=("Consolas", 9))
         if self.rail is not None:
             x, y = points[self.rail]
-            self.create_line(x, top - 8, x, bottom, fill="#f5ba72", width=1)
-            self.create_oval(x - 3, y - 3, x + 3, y + 3, fill="#f5ba72", outline="")
+            self.create_line(x, top - 8, x, bottom, fill="#404040", width=1)
+            self.create_oval(x - 3, y - 3, x + 3, y + 3, fill="#404040", outline="")
             self.create_text(min(x + 7, right - 102), top - 12, anchor="sw",
                              text=f"{self.model.distances[self.rail]:.0f} m / {ys[self.rail]:.1f} m",
-                             fill="#f5ba72", font=("Consolas", 9))
+                             fill="#404040", font=("Consolas", 9))
 
     def _inspect(self, event):
         if self.model is None:

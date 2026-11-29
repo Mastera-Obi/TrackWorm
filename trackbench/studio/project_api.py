@@ -107,9 +107,9 @@ def read(handler, path, query):
         elif action == "preview" or action.startswith("files/"):
             fmt = action.removeprefix("files/")
             handler._file(
-                library.file(ident, fmt),
+                studio.project_artwork(ident, fmt) if fmt in ("poster","minimap") else library.file(ident, fmt),
                 _DOWNLOAD_TYPES.get(fmt, "application/octet-stream"),
-                attachment=action != "preview",
+                attachment=action != "preview" and fmt not in ("poster","minimap"),
             )
         else:
             raise RequestError(405, "这个工程操作需要提交请求。")

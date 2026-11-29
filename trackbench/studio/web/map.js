@@ -1,3 +1,5 @@
+import {captureBasemap} from './map-snapshot.js';
+import {contains} from './geometry.js';
 import {icon} from './icons.js';
 
 const el = id => document.getElementById(id);
@@ -10,9 +12,13 @@ const demCredit = 'DEM <a href="https://registry.opendata.aws/terrain-tiles/" ta
 
 function roadStyle(feature) {
   const kind = feature.properties?.highway;
-  if (pathTypes.has(kind)) return {color:'#9a7750',weight:1.6,dashArray:'3 4',opacity:.85};
-  if (majorTypes.has(kind)) return {color:'#dfa856',weight:4.5,opacity:1};
-  return {color:'#fff9e6',weight:3.3,opacity:1};
+  if(document.documentElement.dataset.theme==='dark'){
+    if(pathTypes.has(kind))return {color:'#888',weight:1.6,dashArray:'3 4',opacity:.9};
+    return {color:majorTypes.has(kind)?'#c0c0c0':'#a7a7a7',weight:majorTypes.has(kind)?4.5:3.3,opacity:1};
+  }
+  if (pathTypes.has(kind)) return {color:'#7c7c7c',weight:1.6,dashArray:'3 4',opacity:.85};
+  if (majorTypes.has(kind)) return {color:'#aeaeae',weight:4.5,opacity:1};
+  return {color:'#f9f9f9',weight:3.3,opacity:1};
 }
 function labelList(data) {
   const result = [], names = new Set();
@@ -56,10 +62,13 @@ export function createMap(config, events) {
   const labels = L.layerGroup().addTo(map);
   let labelCandidates = [], labelMarkers = new Map(), routeLine, rectangle, searchMarker, importSource = !source.equals(sample), overlayFeatures=[];
   let mode = 'route',tool = 'a',selectedBounds = null, drawing = null;
+  let areaRing=[],areaHoles=[],areaOpen=false,areaLayer=null,guideLine=null;
+  const guideMarkers=[];
   const points = {a:null,b:null}, handles = [];
-  const selectedStyle = {renderer:selectionRenderer,color:'#32684d',weight:2.2,fillColor:'#90b567',fillOpacity:.18,dashArray:'7 4',interactive:false};
+  const selectedStyle = {renderer:selectionRenderer,className:'drawn-area',color:'#282828',weight:2.2,fillColor:'#a8a8a8',fillOpacity:.18,dashArray:'7 4',interactive:false};
   map.attributionControl.addAttribution(osmCredit);
   function backdrop() {
+    events.mapChanged();
     const standard = el('base-osm').checked;
     const atSample = sample.contains(map.getCenter());
     if (tiles && (standard || !sample.contains(map.getBounds()))) tiles.addTo(map);
@@ -95,22 +104,48 @@ export function createMap(config, events) {
   }
   function loadOverlay(data) {
     if (!Array.isArray(data?.features)) return;
-    overlayFeatures=data.features;
+    overlayFeatures=data.features;events.mapChanged();
     roads.clearLayers();
     const options = {renderer:roadRenderer,interactive:false,smoothFactor:1.1};
-    const casing = L.geoJSON(data,{...options,filter:f=>!pathTypes.has(f.properties?.highway),style:f=>({color:majorTypes.has(f.properties?.highway)?'#a58a62':'#87978a',weight:roadStyle(f).weight+1.7,opacity:.9})});
+    const casing = L.geoJSON(data,{...options,filter:f=>!pathTypes.has(f.properties?.highway),style:f=>({color:document.documentElement.dataset.theme==='dark'?'#333':majorTypes.has(f.properties?.highway)?'#8d8d8d':'#939393',weight:roadStyle(f).weight+1.7,opacity:.9})});
     const surfaces = L.geoJSON(data,{...options,style:roadStyle});
     roads.addLayer(casing);roads.addLayer(surfaces);
     labels.clearLayers();labelMarkers.clear();labelCandidates = labelList(data);refreshLabels();
+  }
+  const themeObserver=new MutationObserver(()=>{roads.eachLayer(layer=>layer.resetStyle?.());events.mapChanged();});
+  themeObserver.observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
+  tiles?.on('load',()=>events.mapChanged());relief.on('load',()=>events.mapChanged());
+  function collectBasemap(){
+    if(!el('map').clientWidth||!el('map').clientHeight)return null;
+    const bounds=mode==='route'?routeLine?.getBounds():areaOpen?null:selectedBounds;
+    return captureBasemap({map,bounds,tiles,relief,roads,source,sample,sourceLabel:sourceConfig.source_label||'导入地图',localSample:!importSource});
   }
   function clearHandles() {while(handles.length) handles.pop().remove();}
   function paintBounds(b) {
     if (!rectangle) rectangle = L.rectangle(b,selectedStyle).addTo(map);
     else rectangle.setBounds(b);
   }
-  function setBounds(values) {
+  function setBounds(values,ring=[],open=false,holes=[]) {
+    events.mapChanged();areaRing=ring;areaHoles=holes;areaOpen=open;areaLayer?.remove();areaLayer=null;
     selectedBounds = values ? toBounds(values) : null;
     clearHandles();
+    if (mode!=='route' && (open || ring.length)) {
+      rectangle?.remove();rectangle=null;
+      const redraw=pts=>{
+        const style={...selectedStyle,className:'drawn-area',fill:!open};
+        const shape=!open&&holes.length?[pts,...holes]:pts;
+        if(areaLayer)areaLayer.setLatLngs(shape);
+        else if(pts.length>1)areaLayer=(open?L.polyline(shape,style):L.polygon(shape,style)).addTo(map);
+      };
+      redraw(ring);
+      ring.forEach((p,i)=>{
+        const marker=L.marker(p,{draggable:true,title:'边界顶点 '+(i+1),icon:L.divIcon({className:'corner-icon polygon-vertex',html:'<span></span>',iconSize:[14,14],iconAnchor:[7,7]}),zIndexOffset:410}).addTo(map);
+        marker.on('drag',()=>{const latlng=marker.getLatLng();redraw(ring.map((v,j)=>i===j?[latlng.lat,latlng.lng]:v));});
+        marker.on('dragend',()=>{const ll=marker.getLatLng();events.vertex(i,[ll.lat,ll.lng]);});
+        if(open && i===0)marker.on('click',()=>events.finishPolygon());
+        handles.push(marker);
+      });return;
+    }
     if (!selectedBounds || mode === 'route') {rectangle?.remove();rectangle = null;return;}
     paintBounds(selectedBounds);
     const corners = [selectedBounds.getNorthWest(),selectedBounds.getNorthEast(),selectedBounds.getSouthEast(),selectedBounds.getSouthWest()];
@@ -130,11 +165,39 @@ export function createMap(config, events) {
       icon:L.divIcon({className:'endpoint-icon '+(which==='a'?'start':'end'),html:'<span><b>'+letter+'</b></span>',iconSize:[28,28],iconAnchor:[7,27]}),zIndexOffset:500}).addTo(map);
     points[which].on('dragend',e=>{const p=e.target.getLatLng();events.point(which,[p.lat,p.lng],null,true);});
   }
+  function manual(points,selected=-1) {
+    guideLine?.remove();guideLine=null;
+    while(guideMarkers.length)guideMarkers.pop().remove();
+    if(points.length>1)guideLine=L.polyline(points,{renderer:selectionRenderer,interactive:false,className:'manual-guide',color:'#6b6b6b',weight:2.6,dashArray:'5 7'}).addTo(map);
+    points.forEach((point,i)=>{
+      const label=i===0?'A':i===points.length-1?'B':String(i);
+      const marker=L.marker(point,{draggable:true,title:'走线点 '+label,autoPan:true,zIndexOffset:selected===i?551:550,
+        icon:L.divIcon({className:'manual-marker '+(i===0?'start':i===points.length-1?'end':'via')+(selected===i?' selected':''),html:'<span>'+label+'</span>',iconSize:[24,24],iconAnchor:[12,12]})}).addTo(map);
+      marker.on('click',()=>events.selectManual(i));
+      marker.on('dragend',()=>{const p=marker.getLatLng();events.moveManual(i,[p.lat,p.lng]);});
+      guideMarkers.push(marker);
+    });
+  }
+  let corridor=null,corridorRadius=150;
+  function corridorWidth(){
+    if(!corridor)return;
+    const mid=map.getSize().divideBy(2),latlng=map.containerPointToLatLng(mid);
+    const metres=map.distance(latlng,map.containerPointToLatLng(mid.add([100,0])))/100;
+    corridor.setStyle({weight:2*corridorRadius/Math.max(.01,metres)});
+  }
+  function coverage(data,radius){
+    corridor?.remove();corridor=null;
+    if(!data)return;
+    corridorRadius=radius;
+    corridor=L.geoJSON(data,{renderer:selectionRenderer,interactive:false,className:'route-corridor',style:{color:'#969696',opacity:.26,lineCap:'round',lineJoin:'round'}}).addTo(map);
+    corridorWidth();corridor.bringToBack();
+  }
   function route(data) {
-    routeLine?.remove();routeLine = null;
-    if (!data || mode !== 'route') return;
+    events.mapChanged();routeLine?.remove();routeLine = null;
+    if(guideLine)guideLine.setStyle({opacity:data?.features?.length?0:.9});
+    if (!data) return;
     routeLine = L.geoJSON(data,{renderer:selectionRenderer,interactive:false,
-      style:f=>f.properties?.direction==='return'?{color:'#a4562a',weight:3,dashArray:'7 7'}:{color:'#167052',weight:5,opacity:.95}}).addTo(map);
+      className:'resolved-route',style:f=>f.properties?.direction==='return'?{className:'resolved-route return-route',color:'#707070',weight:3,dashArray:'7 7'}:{className:'resolved-route',color:'#191919',weight:5,opacity:.98}}).addTo(map);
   }
   function configure(nextMode,nextTool) {
     mode=nextMode;tool=nextTool;
@@ -144,7 +207,7 @@ export function createMap(config, events) {
     el('pan-tool').classList.toggle('active',!select);el('select-tool').classList.toggle('active',select);
     el('pan-tool').setAttribute('aria-pressed',String(!select));el('select-tool').setAttribute('aria-pressed',String(select));
     el('select-tool').replaceChildren(icon(mode==='route'?'pin':'area'));
-    el('select-tool').title = mode==='route'?'在地图上选取端点':'在地图上框选范围';
+    el('select-tool').title = mode==='route'?'在地图上选取路线点':'在地图上选取边界或走线点';
   }
   function resetSource(nextConfig) {
     sourceConfig = nextConfig;source=toBounds(nextConfig.source_bounds || nextConfig.sample_bounds || config.sample_bounds);
@@ -152,15 +215,23 @@ export function createMap(config, events) {
     if (nextConfig.source_bounds) map.fitBounds(source,{padding:[35,35],maxZoom:17});
     backdrop();
   }
-  function fit() {
-    if (mode !== 'route' && selectedBounds) {map.fitBounds(selectedBounds,{padding:[56,56],maxZoom:18});return;}
-    const p = Object.values(points).filter(Boolean).map(v=>v.getLatLng());
+  function areaName(ring,holes){
+    if(!selectedBounds)return '';
+    const middle=selectedBounds.getCenter();
+    const within=item=>selectedBounds.contains([item.lat,item.lon])&&(!ring.length||contains(ring,[item.lat,item.lon]))&&!holes.some(h=>contains(h,[item.lat,item.lon]));
+    const nearby=labelCandidates.filter(within).sort((a,b)=>Number(b.place)-Number(a.place)||map.distance(middle,[a.lat,a.lon])-map.distance(middle,[b.lat,b.lon]));
+    return nearby[0]?.name || (sample.contains(selectedBounds)?'梧桐山':middle.lat.toFixed(3)+'°, '+middle.lng.toFixed(3)+'°');
+  }
+  function fit(animate=true) {
+    const areaView=areaOpen&&areaRing.length?L.latLngBounds(areaRing):selectedBounds;
+    if (mode !== 'route' && areaView) {map.fitBounds(areaView,{padding:[56,56],maxZoom:18,animate:animate!==false});return;}
+    const p = [...Object.values(points),...guideMarkers].filter(Boolean).map(v=>v.getLatLng());
     if (mode==='route' && p.length) {
       const b=L.latLngBounds(p);
       if (routeLine) b.extend(routeLine.getBounds());
-      map.fitBounds(b,{padding:[60,60],maxZoom:17});return;
+      map.fitBounds(b,{padding:[60,60],maxZoom:17,animate:animate!==false});return;
     }
-    map.fitBounds(source,{padding:[24,24],maxZoom:17});
+    map.fitBounds(source,{padding:[24,24],maxZoom:17,animate:animate!==false});
   }
   function focus(point,zoom) {map.setView(point, Math.max(map.getZoom(),zoom || 16));}
   function found(point) {
@@ -168,14 +239,19 @@ export function createMap(config, events) {
     searchMarker=L.marker(point,{keyboard:false,interactive:false,icon:L.divIcon({className:'search-pin',html:'<span></span>',iconSize:[16,16],iconAnchor:[8,8]})}).addTo(map);
     focus(point);
   }
-  map.on('click',e=>{if (mode==='route' && (tool==='a'||tool==='b')) events.point(tool,[e.latlng.lat,e.latlng.lng]);});
-  map.on('moveend zoomend',()=>{backdrop();refreshLabels();});
+  map.on('click',e=>{
+    const point=[e.latlng.lat,e.latlng.lng];
+    if(tool==='polygon')events.addVertex(point);
+    else if(tool==='manual')events.addManual(point);
+    else if(mode==='route'&&(tool==='a'||tool==='b'))events.point(tool,point);
+  });
+  map.on('moveend zoomend',()=>{backdrop();refreshLabels();corridorWidth();});
   let cursorAt=0;
   map.on('mousemove',e=>{const now=performance.now();if (now-cursorAt<120) return;cursorAt=now;el('cursor-coords').textContent=e.latlng.lat.toFixed(5)+'°, '+e.latlng.lng.toFixed(5)+'°';});
   const container=el('map');
   container.addEventListener('pointerdown',e=>{
     if (tool!=='draw'||e.button!==0||!e.isPrimary||e.target.closest('.leaflet-marker-icon,.leaflet-control')) return;
-    e.preventDefault();e.stopPropagation();clearHandles();
+    e.preventDefault();e.stopPropagation();clearHandles();areaLayer?.remove();areaLayer=null;
     drawing={id:e.pointerId,origin:map.mouseEventToLatLng(e),x:e.clientX,y:e.clientY};
     container.setPointerCapture(e.pointerId);
   },true);
@@ -187,17 +263,17 @@ export function createMap(config, events) {
     if (!drawing) return;
     const id=drawing.id;drawing=null;
     if (container.hasPointerCapture(id)) container.releasePointerCapture(id);
-    setBounds(selectedBounds?fromBounds(selectedBounds):null);
+    setBounds(selectedBounds?fromBounds(selectedBounds):null,areaRing,areaOpen,areaHoles);
   }
   container.addEventListener('pointercancel',cancelDrawing);
   container.addEventListener('pointerup',e=>{
     if (drawing?.id!==e.pointerId) return;
     const drag=drawing;drawing=null;container.releasePointerCapture(e.pointerId);
-    if (Math.abs(e.clientX-drag.x)<5||Math.abs(e.clientY-drag.y)<5) {setBounds(selectedBounds?fromBounds(selectedBounds):null);return;}
+    if (Math.abs(e.clientX-drag.x)<5||Math.abs(e.clientY-drag.y)<5) {setBounds(selectedBounds?fromBounds(selectedBounds):null,areaRing,areaOpen,areaHoles);return;}
     events.bounds(fromBounds(L.latLngBounds(drag.origin,map.mouseEventToLatLng(e))));
   });
   el('zoom-in').onclick=()=>map.zoomIn();el('zoom-out').onclick=()=>map.zoomOut();el('fit-view').onclick=fit;
-  el('layer-roads').onchange=e=>{if (e.target.checked) roads.addTo(map);else roads.remove();};
+  el('layer-roads').onchange=e=>{if (e.target.checked) roads.addTo(map);else roads.remove();events.mapChanged();};
   el('layer-labels').onchange=refreshLabels;
   el('base-relief').onchange=backdrop;el('base-osm').onchange=backdrop;
   el('layers-toggle').onclick=()=>{const panel=el('layer-panel');panel.hidden=!panel.hidden;el('layers-toggle').setAttribute('aria-expanded',String(!panel.hidden));};
@@ -207,7 +283,7 @@ export function createMap(config, events) {
     map.setView(sample.getCenter(),Math.min(18,Math.max(cover,config.zoom || 16)),{animate:false});
   } else {map.fitBounds(source,{padding:[20,20],maxZoom:18});}
   backdrop();
-  return {configure,loadOverlay,endpoint,route,setBounds,fit,focus,found,cancelDrawing,resetSource,
+  return {configure,loadOverlay,collectBasemap,areaName,endpoint,manual,route,coverage,setBounds,fit,focus,found,cancelDrawing,resetSource,
     constructionSnapshot:()=>({roads:overlayFeatures,sampleBounds:config.sample_bounds,sourceBounds:fromBounds(source),source:sourceConfig.source_label}),
     resize:()=>map.invalidateSize({pan:false,animate:false}),sample,
     distance:(a,b)=>map.distance(a,b)};

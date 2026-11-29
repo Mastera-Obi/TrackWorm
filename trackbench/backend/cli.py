@@ -7,6 +7,7 @@ import sys
 
 from .. import VERSION
 from ..geometry import Settings
+from ..materials import GROUND_MATERIALS, ROAD_MATERIALS
 from ..project import Project
 from ..route import load_route
 from .api import make_service
@@ -43,15 +44,19 @@ def parser():
         command.add_argument("--vegetation", action="store_true", help="按地形与道路净空布置树木")
         command.add_argument("--vegetation-density", type=int, default=65, help="植被密度（0–100）")
         command.add_argument("--vegetation-distribution", choices=("balanced","roadside","uniform"), default="balanced")
-        command.add_argument("--ground-material", choices=("grass","earth","rock"), default="grass", help="地表材质")
+        command.add_argument("--ground-material", choices=tuple(GROUND_MATERIALS), default="grass", help="地表材质")
         if roads:
             command.add_argument("--road-profile", choices=("flat","smooth","legacy"), default="flat",
                                  help="水平道路、平顺纵坡或旧版地形跟随")
-            command.add_argument("--road-material", choices=("asphalt","concrete","gravel"), default="asphalt", help="路面材质")
+            command.add_argument("--road-material", choices=tuple(ROAD_MATERIALS), default="asphalt", help="路面材质")
             command.add_argument("--guardrails", action="store_true", help="在机动车道路两侧生成护栏")
             command.add_argument("--roads-only", action="store_true", help="输出道路，省略地形网格")
             command.add_argument("--road-step", type=float, default=3, help="道路目标采样间距（米）")
             command.add_argument("--road-width", type=float, help="统一道路宽度（米）")
+            command.add_argument("--drive-width-min", type=float, default=6., help="区域车行路最小可玩宽度（米），0 保留地图原始估计")
+            command.add_argument("--terrain-coverage", choices=("auto","full","corridor"), default="auto")
+            command.add_argument("--corridor-threshold-km", type=float, default=10.)
+            command.add_argument("--corridor-radius-m", type=float, default=150., help="长路线每侧地形覆盖距离（100–200 米）")
             command.add_argument("--max-grade", type=float, default=.08, help="A/B 路线限制纵坡，0.08 为 8%%")
             command.add_argument("--smoothing", type=float, default=42, help="A/B 路线平滑距离（米）")
             command.add_argument("--side-blend", type=float, default=32, help="路侧接地混合距离（米）")
@@ -65,6 +70,9 @@ def parser():
         command.add_argument("--scene-padding", type=float, default=100, help="路线两侧地形留边（米）")
         command.add_argument("--network-padding", type=float, default=700, help="未指定矩形时的路网留边（米）")
         command.add_argument("--bounds", help="指定搜索和规划范围，南,西,北,东")
+        command.add_argument("--polygon", type=json.loads, help="选区 JSON，如 [[纬度,经度],…]")
+        command.add_argument("--route-mode", choices=("navigation","manual"), default="navigation")
+        command.add_argument("--via", dest="waypoints", action="append", default=[], help="按途经顺序重复提供纬度,经度")
 
     search = sub.add_parser("search", help="按地名搜索起终点")
     search.add_argument("query")
@@ -82,15 +90,20 @@ def parser():
     route_options(plan)
     sources(plan)
 
-    area = sub.add_parser("area", help="生成矩形内的道路和地形")
-    area.add_argument("--bounds", required=True, help="南,西,北,东")
+    area = sub.add_parser("area", help="在自选区域生成完整路网和地形")
+    area.add_argument("--bounds", help="南,西,北,东")
+    area.add_argument("--polygon", type=json.loads, help="选区 JSON，如 [[纬度,经度],…]")
+    area.add_argument("--start", help="区域走线的起点名称或纬度,经度")
+    area.add_argument("--end", help="区域走线的终点名称或纬度,经度")
+    area.add_argument("--via", dest="waypoints", action="append", default=[], help="按序添加途经点")
     area.add_argument("--all-ways", action="store_true", help="包括步道、自行车道和小径等已标注道路")
     scene_options(area)
     export_options(area)
     sources(area, elevation=True)
 
-    terrain = sub.add_parser("terrain", help="仅生成矩形地形")
-    terrain.add_argument("--bounds", required=True, help="南,西,北,东")
+    terrain = sub.add_parser("terrain", help="仅生成所选区域的地形")
+    terrain.add_argument("--bounds", help="南,西,北,东")
+    terrain.add_argument("--polygon", type=json.loads, help="选区 JSON，如 [[纬度,经度],…]")
     scene_options(terrain, roads=False)
     export_options(terrain)
     sources(terrain, elevation=True)
@@ -154,7 +167,8 @@ def run(args):
         return core.search(args.query, bounds=args.bounds, limit=args.limit)
     if args.command in ("route", "plan"):
         route = {key: getattr(args, key) for key in
-                 ("start", "end", "start_match", "end_match", "scene_padding", "network_padding", "bounds")}
+                 ("start", "end", "start_match", "end_match", "scene_padding", "network_padding", "bounds",
+                  "polygon", "route_mode", "waypoints")}
     if args.command == "plan":
         _, routes, bounds, preview = core.plan(roundtrip=args.roundtrip, **route)
         return {"map": preview, "bounds": bounds.as_tuple(), "lengths_m": [path.length_m for path in routes]}
@@ -163,14 +177,17 @@ def run(args):
         vegetation=args.vegetation, guardrails=getattr(args, "guardrails", False),
         **{key: getattr(args, key) for key in ("road_step", "road_width", "max_grade", "smoothing", "side_blend",
                                                "road_profile", "road_material","ground_material",
-                                               "vegetation_density","vegetation_distribution")
+                                               "vegetation_density","vegetation_distribution","drive_width_min",
+                                               "terrain_coverage","corridor_threshold_km","corridor_radius_m")
            if hasattr(args, key)},
     )
     export = {"name": args.name, "track_id": args.track_id, "formats": args.formats, "settings": config,
               "terrain": not getattr(args, "roads_only", False)}
     if args.command == "route":
         return core.build("roundtrip" if args.roundtrip else "route", args.output, **route, **export)
-    return core.build(args.command, args.output, bounds=args.bounds,
+    if args.command == "area":
+        export.update(start=args.start,end=args.end,waypoints=args.waypoints)
+    return core.build(args.command, args.output, bounds=args.bounds,polygon=args.polygon,
                       road_scope="all" if getattr(args, "all_ways", False) else "motor", **export)
 
 

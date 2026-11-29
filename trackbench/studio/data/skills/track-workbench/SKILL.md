@@ -24,7 +24,7 @@ description: Operate the local TrackWorkbench project through its loopback opera
 - build 需要完整 recipe。选中工程时更新它，空白工作台则创建工程。路线模式 route 或 roundtrip 需要 start 与 end，坐标顺序为纬度、经度。area 与 terrain 使用 [南纬界, 西经界, 北纬界, 东经界] 的 bounds 数组，以北纬和东经为正数。地形模式开启 terrain。
 - scatter 的 density 为 0–100 的整数，distribution 可取 roadside、balanced、uniform。它使用已保存工程的三角网格重铺植被，适用于有地形的工程。
 
-道路与地表都在 recipe.settings 中。road_profile 可选 flat 水平或 smooth 平顺纵坡。road_material 可选 asphalt、concrete、gravel，ground_material 可选 grass、earth、rock。vegetation、guardrails 为布尔值。vegetation_density 与 vegetation_distribution 使用重铺操作相同的单位和枚举。road_spacing、terrain_spacing、road_width 均以米计。formats 可含 project、ac、obj、fbx。更改用户点名的字段，并保留其余合法配方字段。
+道路与地表都在 recipe.settings 中。road_profile 可选 flat 水平或 smooth 平顺纵坡。road_material 可选 asphalt、asphalt_coarse、asphalt_patched、concrete、gravel，ground_material 可选 grass、earth、rock。vegetation、guardrails 为布尔值。vegetation_density 与 vegetation_distribution 使用重铺操作相同的单位和枚举。road_spacing、terrain_spacing、road_width 均以米计。formats 可含 project、ac、obj、fbx。更改用户点名的字段，并保留其余合法配方字段。
 
 用户要求给当前工程靠路补种，并记录选择时，可以建议如下方案。
 
@@ -49,3 +49,5 @@ options["vegetation_distribution"] = "balanced"
 current["settings"] = options
 build(current)
 ~~~
+
+区域 mode=area 使用 bounds（南、西、北、东）或 polygon（有序的纬度、经度点）。只给边界即自由漫游。区域内给 start、end 和可选的 waypoints 会保留完整路网。单独 A/B 可用 route_mode=navigation 或 manual，自定义方式按顺序沿当地可通行道路连接途经点。settings.drive_width_min 是区域机动车道保底宽度，显式 road_width 优先。独立路线默认使用 terrain_coverage=auto，长度超过 corridor_threshold_km（默认 10）时按每侧 corridor_radius_m（100 至 200 米，默认 150）生成地形与植被。

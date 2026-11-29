@@ -119,7 +119,7 @@ class StudioServerTests(unittest.TestCase):
         self.assertEqual(ready["profile"], [])
         self.assertIsNone(ready["profile_reference"])
         self.assertEqual({file["format"] for file in ready["files"]},
-                         {"project", "obj", "obj_bundle", "fbx", "metadata", "attribution"})
+                         {"project", "obj", "obj_bundle", "fbx", "metadata", "attribution", "minimap", "poster"})
         mesh_bundle = next(file for file in ready["files"] if file["format"] == "obj_bundle")
         code, _, archive = self.request("GET", mesh_bundle["url"])
         self.assertEqual(code, 200)

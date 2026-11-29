@@ -1,0 +1,43 @@
+
+.segmented{display:flex;padding:3px;background:var(--under);border:1px solid var(--line);border-radius:7px;margin:10px 0}
+.segmented button{flex:1;min-height:31px;border-radius:4px;color:var(--copy-secondary);font-weight:600}
+.segmented button[aria-pressed=true]{background:var(--paper);color:var(--accent);box-shadow:0 1px 3px #3333331b}
+.shape-toolbar,.drawing-commands,.point-commands{display:flex;align-items:center;flex-wrap:wrap;gap:5px}
+.shape-toolbar{margin-top:10px}
+.shape-toolbar .outline-btn[aria-pressed=true]{background:var(--accent-pale);border-color:var(--accent);color:var(--accent)}
+.drawing-commands,.point-commands{margin-top:7px}
+.point-commands button,.drawing-hud button{color:var(--accent);border:1px solid var(--line);background:var(--paper);border-radius:4px;padding:4px 8px;font-size:12px}
+#manual-list{margin:8px 0 0;padding:0;list-style:none;max-height:148px;overflow:auto;scrollbar-width:thin}
+#manual-list button{width:100%;display:flex;align-items:center;gap:10px;border-radius:4px;padding:4px 7px;color:var(--copy);font-size:12px;text-align:left}
+#manual-list button[aria-pressed=true]{background:var(--accent-pale)}
+#manual-list b{border:1px solid var(--line);border-radius:4px;min-width:19px;text-align:center;color:var(--accent)}
+#manual-list span{font-variant-numeric:tabular-nums}
+.manual-marker span{display:grid;place-items:center;width:24px;height:24px;border:2px solid white;border-radius:50%;color:white;background:#5b5b5b;font:bold 12px "Segoe UI",sans-serif;box-shadow:0 2px 5px #32323260}
+.manual-marker.selected span{outline:2px solid #454545;outline-offset:1px}
+.polygon-vertex span{border-radius:50%;border-color:#515151}
+.drawing-hud{bottom:57px;left:50%;transform:translateX(-50%);display:flex;align-items:center;white-space:nowrap;gap:5px;border:1px solid var(--line);padding:6px;border-radius:7px;color:var(--copy);background:var(--paper);box-shadow:0 2px 12px #27272726}
+.drawing-hud span{font-size:12px;padding:0 4px}
+.drawing-hud button:last-child{background:var(--accent-deep);color:white;border-color:var(--accent-deep)}
+.drawing-hud button:disabled,.shape-toolbar button:disabled,.drawing-commands button:disabled,.point-commands button:disabled{opacity:.5;cursor:default}
+#material-swatch{display:flex;align-items:center;gap:12px;padding:7px;border:1px solid var(--line);border-radius:6px;margin:3px 0 12px;background:var(--paper)}
+#material-preview{display:block;object-fit:cover;width:72px;height:48px;border-radius:3px}
+#material-swatch strong{font-size:12px;color:var(--copy)}
+#material-swatch p,.minimap-panel p{margin:3px 0;color:var(--copy-secondary);font-size:12px;line-height:1.5}
+#coverage-options{margin-top:4px}#coverage-options .number-grid{margin-top:9px}
+#preview-info{margin:8px 0}
+.minimap-panel{display:grid;grid-template-columns:minmax(130px,1fr) minmax(120px,44%);gap:16px;align-items:center;background:var(--paper);color:var(--copy);border:1px solid var(--line);border-radius:7px;padding:12px 15px;margin:11px 0}
+.minimap-panel h2{font-size:16px;margin:0}.minimap-panel .outline-btn{margin-top:6px;text-decoration:none}
+.minimap-panel img{display:block;width:100%;height:148px;object-fit:contain;background:#303030;border-radius:5px}
+.poster-panel img{height:133px}
+@media(max-width:520px){.drawing-hud{bottom:41px}.minimap-panel{gap:6px;padding:8px}.minimap-panel img{height:104px}.segmented button{min-height:34px}}
+#map .manual-marker.start span{background:#171717;color:white;border-radius:50%;border:2px solid white}
+#map .manual-marker.end span{background:#fff;color:#171717;border-radius:4px;border:2px solid #171717}
+#map .manual-marker.via span{background:#ddd;color:#171717;border-radius:50%;border:2px solid #555}
+#map .manual-marker.selected span{outline:2px dashed var(--copy);outline-offset:2px}
+#map .endpoint-icon.start span,.point-letter.start{background:#202020;color:white}
+#map .endpoint-icon.end span,.point-letter.end{background:white;color:#171717;border:2px solid #222}
+#map .endpoint-icon.end span{border-radius:5px;transform:none}#map .endpoint-icon.end b{transform:none}
+.drawing-hud button:last-child{color:var(--on-accent)}.minimap-panel img{background:#252525}
+.poster-panel img{background:var(--under)}
+.drawing-hud button:last-child,.drawing-hud button:last-child:hover{background:var(--brand);border-color:var(--brand);color:#111}
+#map .manual-marker.selected span{outline-color:var(--brand)}

@@ -14,6 +14,8 @@ from pathlib import Path
 import struct
 from string import Formatter
 import tempfile
+from time import sleep
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 import zlib
@@ -92,7 +94,7 @@ def _pixel_position(lat: float, lon: float, world: int) -> tuple[float, float]:
     return x, max(0.0, min(world - 1, y))
 
 
-def _plan_tiles(bounds: Bounds, max_tiles: int, max_zoom: int) -> tuple[int, list[TileKey]]:
+def _plan_tiles(bounds: Bounds, max_tiles: int, max_zoom: int, footprint=None) -> tuple[int, list[TileKey]]:
     try:
         south, west, north, east = bounds
         valid = (-MAX_LATITUDE <= south <= north <= MAX_LATITUDE
@@ -103,6 +105,35 @@ def _plan_tiles(bounds: Bounds, max_tiles: int, max_zoom: int) -> tuple[int, lis
         raise ElevationError("高程范围应为 WGS84 (南, 西, 北, 东)，纬度须在 ±85.05112878° 内")
     if east < west:
         east += 360
+    if footprint is not None:
+        from shapely.geometry import box
+        from shapely.prepared import prep
+        inside = prep(footprint)
+        parents = [(0, 0, 0)]
+        for zoom in range(1, max_zoom + 1):
+            columns = 2**zoom
+            def latitude(tile_y):
+                return math.degrees(math.atan(math.sinh(math.pi * (1-2*tile_y/columns))))
+            next_keys = []
+            for _, px, py in parents:
+                for x in (2*px, 2*px+1):
+                    for y in (2*py, 2*py+1):
+                        # Half-pixel interpolation can cross a tile boundary.
+                        margin = 1/SIDE
+                        west_tile = (x-margin)/columns*360-180
+                        east_tile = (x+1+margin)/columns*360-180
+                        s, n = latitude(y+1+margin), latitude(y-margin)
+                        offsets = [0]
+                        if x == 0 and east > 179:
+                            offsets.append(360)
+                        if x == columns-1 and west < -179:
+                            offsets.append(-360)
+                        if any(inside.intersects(box(west_tile+d, s, east_tile+d, n)) for d in offsets):
+                            next_keys.append((zoom,x,y))
+            if not next_keys or len(next_keys) > max_tiles:
+                break
+            parents = next_keys
+        return parents[0][0], sorted(parents)
 
     for zoom in range(max_zoom, -1, -1):
         columns = 2 ** zoom
@@ -238,14 +269,18 @@ def _endpoint_host(endpoint: str) -> str:
     raise ElevationError("高程瓦片地址须为带有 {z}、{x}、{y} 的 HTTP/HTTPS 模板")
 
 
+def _cached_tile(path):
+    with path.open("rb") as file:
+        png = file.read(MAX_PNG_BYTES + 1)
+    return _decode_tile(png), sha256(png).hexdigest()
+
+
 def _load_cached_tile(cache_dir: Path, endpoint: str, key: TileKey, progress=None) -> tuple[array, str]:
     checkpoint(progress)
     zoom, x, y = key
     path = cache_dir / str(zoom) / str(x) / f"{y}.png"
     try:
-        with path.open("rb") as file:
-            png = file.read(MAX_PNG_BYTES + 1)
-        return _decode_tile(png), sha256(png).hexdigest()
+        return _cached_tile(path)
     except (ElevationError, OSError):
         pass
 
@@ -256,13 +291,22 @@ def _load_cached_tile(cache_dir: Path, endpoint: str, key: TileKey, progress=Non
         )
 
         def download():
-            with urlopen(request, timeout=12) as response:
-                return response.read(MAX_PNG_BYTES + 1)
+            for attempt in range(2):
+                try:
+                    with urlopen(request, timeout=12) as response:
+                        return response.read(MAX_PNG_BYTES + 1)
+                except (OSError, HTTPException) as exc:
+                    if attempt or (isinstance(exc,HTTPError) and exc.code not in (408,500,502,503,504)):
+                        raise
+                    checkpoint(progress)
+                    sleep(.35)
+                    checkpoint(progress)
 
         png = network_wait(download, progress)
         tile = _decode_tile(png)
     except (OSError, HTTPException, ValueError) as error:
-        detail = str(error) if isinstance(error, ElevationError) else type(error).__name__
+        detail = f"HTTP {error.code}" if isinstance(error,HTTPError) else (
+            str(error) if isinstance(error, ElevationError) else type(error).__name__)
         raise ElevationError(f"无法读取高程瓦片 {zoom}/{x}/{y}（{detail}）") from error
 
     temporary_path = None
@@ -353,6 +397,7 @@ def fetch_elevation(
     max_zoom: int = 15,
     endpoint: str | None = None,
     progress=None,
+    footprint=None,
 ) -> ElevationSource:
     """Fetch a bounded DEM for (south, west, north, east) in WGS84.
 
@@ -365,7 +410,7 @@ def fetch_elevation(
         raise ElevationError("高程瓦片缩放上限须为 0 到 15 的整数")
     endpoint = DEFAULT_ENDPOINT if endpoint is None else endpoint
     host = _endpoint_host(endpoint)
-    zoom, keys = _plan_tiles(bounds, max_tiles, max_zoom)
+    zoom, keys = _plan_tiles(bounds, max_tiles, max_zoom, footprint)
     namespace = sha256(endpoint.encode("utf-8")).hexdigest()[:16]
     tile_dir = Path(cache_dir) / "terrarium" / namespace
 
@@ -373,12 +418,31 @@ def fetch_elevation(
         return _load_cached_tile(tile_dir, endpoint, key, progress)
 
     update(progress, 0, f"正在读取 DEM 高程瓦片 0/{len(keys)}")
-    with ThreadPoolExecutor(max_workers=min(4, len(keys))) as pool:
-        futures = {pool.submit(load, key): index for index, key in enumerate(keys)}
-        loaded = [None] * len(keys)
-        for done, future in enumerate(as_completed(futures), 1):
-            loaded[futures[future]] = future.result()
-            update(progress, 100 * done / len(keys), f"已读取 DEM 高程瓦片 {done}/{len(keys)}")
+    requested_zoom = zoom
+    try:
+        with ThreadPoolExecutor(max_workers=min(4, len(keys))) as pool:
+            futures = {pool.submit(load, key): index for index, key in enumerate(keys)}
+            loaded = [None] * len(keys)
+            for done, future in enumerate(as_completed(futures), 1):
+                loaded[futures[future]] = future.result()
+                update(progress, 100 * done / len(keys), f"已读取 DEM 高程瓦片 {done}/{len(keys)}")
+    except ElevationError:
+        # Only reuse a complete, verified set at one resolution. Missing cells never become zero elevation.
+        for level in range(zoom-1,-1,-1):
+            checkpoint(progress)
+            lower, columns = _plan_tiles(bounds,max_tiles,level,footprint)
+            paths = [tile_dir / str(z) / str(x) / f"{y}.png" for z,x,y in columns]
+            if not all(path.is_file() for path in paths):
+                continue
+            try:
+                loaded = [_cached_tile(path) for path in paths]
+            except (ElevationError, OSError):
+                continue
+            zoom, keys = lower, columns
+            update(progress,100,f"高程服务暂不可用，已读取完整本地缓存 z{zoom}")
+            break
+        else:
+            raise
 
     tiles = {key: tile for key, (tile, _) in zip(keys, loaded)}
     columns = 2 ** zoom
@@ -423,6 +487,11 @@ def fetch_elevation(
             for (z, x, y), (_, digest) in zip(keys, loaded)
         ],
     }
+    if footprint is not None:
+        provenance["tile_coverage"] = "selection"
+    if zoom != requested_zoom:
+        provenance.update(requested_zoom=requested_zoom, resolution_source="complete_cached_fallback")
+        source += f" · 本地缓存 z{zoom}"
     if is_mapzen:
         provenance.update(
             dataset_url=DATASET_URL,

@@ -1,11 +1,13 @@
 """Bounded geometry snapshots for the build canvas, derived only from this selection."""
 
 from math import ceil, isfinite
+from shapely.geometry import Point
+from shapely.prepared import prep
 
 from .osm import MOTOR_CLASSES
 
 
-def road_layer(bounds, network, route, scope):
+def road_layer(bounds, network, route, scope, *, show_network=False):
     result = {"bounds": list(bounds.as_tuple())}
     if route:
         result["route"] = {
@@ -26,7 +28,7 @@ def road_layer(bounds, network, route, scope):
     if network is None:
         return result
     result["source"] = network.source
-    if route:
+    if route and not show_network:
         return result
     features, used = [], 0
     for way in network.ways:
@@ -63,14 +65,15 @@ def _sample(items, maximum):
     return [items[round(i * (len(items) - 1) / (maximum - 1))] for i in range(maximum)]
 
 
-def dem_layer(bounds, elevation):
+def dem_layer(bounds, elevation, footprint=None):
     width = height = 33
     samples = []
+    region = prep(footprint) if footprint is not None else None
     for j in range(height):
         lat = bounds.north - (bounds.north - bounds.south) * j / (height - 1)
         for i in range(width):
             lon = bounds.west + (bounds.east - bounds.west) * i / (width - 1)
-            h = elevation.height(lat, lon)
+            h = elevation.height(lat, lon) if region is None or region.covers(Point(lon,lat)) else None
             samples.append(round(h, 1) if h is not None and isfinite(h) else None)
     return {
         "surface": {"bounds": list(bounds.as_tuple()), "width": width, "height": height, "samples": samples}

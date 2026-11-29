@@ -22,7 +22,7 @@ internal sealed class StudioWindow : Form
         version = releaseVersion;
         Text = "赛道工作台";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-        BackColor = Color.FromArgb(24, 36, 46);
+        BackColor = Color.White;
         StartPosition = FormStartPosition.CenterScreen;
         var screen = Screen.FromPoint(Cursor.Position).WorkingArea;
         Size = new Size(Math.Min(1480, screen.Width * 94 / 100), Math.Min(950, screen.Height * 93 / 100));

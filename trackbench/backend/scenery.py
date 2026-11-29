@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from math import ceil, cos, floor, hypot, pi, sin, sqrt
 import random
 
-from shapely import coverage_union_all
+from shapely import constrained_delaunay_triangles, coverage_union_all
 from shapely.errors import GEOSException
 from shapely.geometry import LineString, Point, Polygon, box
 from shapely.geometry.polygon import orient
@@ -181,8 +181,20 @@ class ForestLayout:
         self.seed = seed
         # Source/exported coordinates are rounded to seven decimal places by the mesher.
         self.bounds = tuple(round(value, 7) for value in extent.bounds)
-        self.capacity = forest_capacity(box(*self.bounds).area)
-        inside = box(*self.bounds).buffer(-6.2).intersection(extent)
+        rectangle = box(*self.bounds)
+        irregular = not extent.equals(extent.envelope)
+        self.capacity = forest_capacity(extent.area if irregular else rectangle.area)
+        inside = extent.buffer(-6.2) if irregular else rectangle.buffer(-6.2).intersection(extent)
+        # Uniform samples of the actual selection keep long diagonal corridors
+        # populated without probing the empty rectangle around them.
+        self.triangles, self.weights = [], []
+        if irregular and not inside.is_empty:
+            total = 0.
+            for triangle in constrained_delaunay_triangles(inside).geoms:
+                if triangle.area > 0:
+                    self.triangles.append(list(triangle.exterior.coords)[:3])
+                    total += triangle.area
+                    self.weights.append(total)
         self.stations, self.edges = [], []
         if road is not None and not road.is_empty:
             inside = inside.difference(road.buffer(_ROAD_SETBACK, quad_segs=4))
@@ -203,18 +215,31 @@ class ForestLayout:
                     self.stations.append(total)
         self.allowed = None if inside.is_empty else prep(inside)
 
+    def _uniform_site(self, rng):
+        if self.triangles:
+            i = min(bisect_right(self.weights, rng.random()*self.weights[-1]), len(self.weights)-1)
+            a,b,c = self.triangles[i]
+            u,v = sqrt(rng.random()), rng.random()
+            return tuple((1-u)*a[k] + u*((1-v)*b[k]+v*c[k]) for k in (0,1))
+        left, top, right, bottom = self.bounds
+        return rng.uniform(left, right), rng.uniform(top, bottom)
+
     def _groves(self):
         left, top, right, bottom = self.bounds
         dx, dz = right - left, bottom - top
         rng = random.Random(f"{self.seed}/groves")
         count = max(5, self.capacity // 28)
-        radius = min(62., max(7., sqrt(dx * dz / count) * .17))
+        area = self.weights[-1] if self.triangles else dx*dz
+        radius = min(62., max(7., sqrt(area / count) * .17))
         px, pz = rng.random(), rng.random()
         groves = []
         for i in range(count):
             # Low-discrepancy anchor coverage, then elongated, differently oriented stands.
-            x = left + dx * ((px + i * .75487766625) % 1)
-            z = top + dz * ((pz + i * .56984029099) % 1)
+            if self.triangles:
+                x,z = self._uniform_site(rng)
+            else:
+                x = left + dx * ((px + i * .75487766625) % 1)
+                z = top + dz * ((pz + i * .56984029099) % 1)
             angle = rng.random() * pi
             groves.append((x, z, cos(angle), sin(angle), rng.uniform(.65, 1.35) * radius,
                            rng.uniform(.24, .57) * radius, rng.choice(_OVERSTORY)))
@@ -231,7 +256,6 @@ class ForestLayout:
     def sites(self, height, distribution, progress=None):
         if self.allowed is None:
             return ()
-        left, top, right, bottom = self.bounds
         rng = random.Random(f"{self.seed}/forest/{distribution}")
         groves = self._groves()
         grove_share = .46 if distribution == "uniform" else .79
@@ -251,7 +275,7 @@ class ForestLayout:
                 u, v = rng.gauss(0, long), rng.gauss(0, short)
                 x, z = gx + ax * u - az * v, gz + az * u + ax * v
             else:
-                x, z = rng.uniform(left, right), rng.uniform(top, bottom)
+                x, z = self._uniform_site(rng)
             if not self.allowed.contains(Point(x, z)):
                 continue
             cell_x, cell_z = floor(x / 4), floor(z / 4)

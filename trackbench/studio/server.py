@@ -17,10 +17,12 @@ from tempfile import TemporaryDirectory, mkdtemp
 from threading import BoundedSemaphore, Event, Lock
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
+from ..backend.map_backdrop import MapSnapshotStore
 from ..backend.pipeline import MODES, area_bounds, coordinates
 from ..backend.progress import checkpoint, section, update
 from ..backend.products import FORMATS, export_products, load_project
 from ..backend.scene import SceneSettings
+from ..backend.selection import SelectionArea
 from ..geometry import Settings, build_track
 from ..project import load_project as load_legacy_project
 from ..route import load_height_tiles, load_route, looks_closed
@@ -34,7 +36,7 @@ from .preview import elevation_profile, write_preview
 
 _log = getLogger(__name__)
 _MIB = 1024 * 1024
-MAX_JSON = 32 * 1024
+MAX_JSON = 128 * 1024
 _UPLOAD_LIMITS = {
     ".osm": 192 * _MIB, ".osm.json": 192 * _MIB, ".hgt": 26 * _MIB, ".twproj": 256 * _MIB,
     ".gpx": 24 * _MIB, ".kml": 24 * _MIB, ".geojson": 24 * _MIB, ".json": 24 * _MIB, ".csv": 24 * _MIB,
@@ -46,7 +48,7 @@ _ASSET_TYPES = {
     ".jpeg": "image/jpeg", ".webp": "image/webp", ".ico": "image/vnd.microsoft.icon",
     ".woff": "font/woff", ".woff2": "font/woff2",
 }
-_DOWNLOAD_TYPES = {"ac": "application/zip", "project": "application/zip", "obj_bundle":"application/zip",
+_DOWNLOAD_TYPES = {"poster":"image/png", "minimap":"image/png", "ac": "application/zip", "project": "application/zip", "obj_bundle":"application/zip",
                    "metadata": "application/json", "attribution": "text/plain; charset=utf-8"}
 _JOB_PATH = re.compile(r"/api/jobs/([a-f0-9]{32})(?:/(geometry|preview|open-folder|cancel|files/[a-z_]+))?")
 
@@ -72,10 +74,11 @@ def _point_array(value):
 def _scene_settings(value, mode):
     aliases = {"road_width": "road_width", "road_spacing": "road_step", "terrain_spacing": "terrain_step",
                **{k:k for k in ("vegetation","guardrails","vegetation_density","vegetation_distribution",
-                                "road_profile","road_material","ground_material","max_grade","smoothing","side_blend")}}
+                                "road_profile","road_material","ground_material","max_grade","smoothing","side_blend",
+                                "drive_width_min","terrain_coverage","corridor_threshold_km","corridor_radius_m")}}
     settings = {}
     for key, number in _fields(value, aliases).items():
-        if key in ("road_profile","road_material","ground_material","vegetation_distribution"):
+        if key in ("road_profile","road_material","ground_material","vegetation_distribution","terrain_coverage"):
             if not isinstance(number,str):
                 raise ValueError("请从选项中选择道路、材质和植被设置。")
             settings[key]=number
@@ -98,8 +101,39 @@ def _scene_settings(value, mode):
     return SceneSettings(**settings)
 
 
+def _selection(request, mode):
+    region = mode in ("area", "terrain")
+    polygon = request.get("polygon")
+    if not region and (polygon is not None or request.get("bounds") is not None):
+        raise ValueError("请在区域模式中绘制边界。")
+    area = SelectionArea.from_polygon(polygon) if polygon is not None else (
+        SelectionArea(area_bounds(request.get("bounds"))) if region else None)
+    has_start, has_end = (request.get(k) is not None for k in ("start","end"))
+    if has_start != has_end or (not region and not has_start):
+        raise ValueError("请同时选择起点 A 和终点 B。")
+    if mode == "terrain" and has_start:
+        raise ValueError("请切换到区域路网后设置行驶路线。")
+    method = request.get("route_mode", "navigation")
+    if method not in ("navigation","manual"):
+        raise ValueError("请选择导航或自定义路线。")
+    if region and has_start:
+        method = "manual"
+    if method == "manual" and mode == "roundtrip":
+        raise ValueError("自定义路线请使用单条 A/B 路线。")
+    via = request.get("waypoints", [])
+    if not isinstance(via,list) or len(via)>64 or (via and (not has_start or method!="manual")):
+        raise ValueError("自定义路线支持按顺序指定最多 64 个途经点。")
+    points = [_point_array(p) for p in (request["start"],*via,request["end"])] if has_start else []
+    if area and not all(area.includes(p) for p in points):
+        raise ValueError("起点、终点和途经点均须位于所选边界内。")
+    return area, points, method, via
+
+
 def _job_result(model, scene, exports, directory, progress):
     files = {name: Path(exports[name]["path"]) for name in FORMATS if name in exports}
+    for name in ("minimap", "poster"):
+        if name in exports:
+            files[name] = Path(exports[name]["path"])
     if "obj_bundle" in exports:
         files["obj_bundle"] = Path(exports["obj_bundle"]["path"])
     metadata = exports.get("metadata")
@@ -178,9 +212,11 @@ class _Studio:
     def __init__(self, cache, output):
         cache.mkdir(parents=True, exist_ok=True)
         self.sources = Sources(cache)
+        self.map_snapshots = MapSnapshotStore(cache)
         self.ac = ACLink(cache / "game-directory.json")
         self.plants = PlantEditorStore()
         self.plant_preview_lock = Lock()
+        self.artwork_lock = Lock()
         self._upload_workspace = TemporaryDirectory(prefix="trackbench-studio-imports-")
         try:
             self.upload_dir = Path(self._upload_workspace.name).resolve()
@@ -209,21 +245,48 @@ class _Studio:
         except OSError:
             _log.debug("Upload remains in this instance's temporary directory", exc_info=True)
 
+    def project_artwork(self, ident, fmt):
+        library = self.jobs.library
+        try:
+            return library.file(ident, fmt)
+        except FileNotFoundError:
+            source = library.file(ident, "project")
+        # Preserve the saved revision. Cache artwork only for this running session.
+        from ..cartography import render_maps
+        stamp = source.stat()
+        folder = self.upload_dir / f"{ident}-{stamp.st_mtime_ns}-{stamp.st_size}"
+        target = folder / (fmt+".png")
+        with self.artwork_lock:
+            if not target.is_file():
+                model, metadata = load_project(source)
+                images = render_maps(model, metadata)
+                folder.mkdir(exist_ok=True)
+                for key in ("poster","minimap"):
+                    (folder/(key+".png")).write_bytes(images[key])
+        return target
+
     def route(self, request):
-        _fields(request, ("start", "end", "roundtrip"), ("start", "end"))
-        start, end = (_point_array(request[field]) for field in ("start", "end"))
-        roundtrip = _bool(request.get("roundtrip", False), "往返选项")
+        _fields(request, ("start","end","roundtrip","mode","route_mode","waypoints","bounds","polygon"),
+                ("start","end"))
+        mode = request.get("mode", "area" if request.get("bounds") or request.get("polygon") else "route")
+        if mode not in ("area","route","roundtrip"):
+            raise ValueError("请选择路线或区域路网。")
+        area, points, method, via = _selection(request, mode)
+        bounds = area.bounds if area else None
+        roundtrip = _bool(request.get("roundtrip", mode=="roundtrip"), "往返选项") and method=="navigation"
         if not self.route_preview.acquire(blocking=False):
             raise RequestError(429, "正在计算另一条路线。")
         try:
-            backend = self.sources.select(points=(start, end))
-            _, routes, _, preview = backend.plan(request["start"], request["end"], roundtrip=roundtrip)
-            return {"map": preview, "lengths_m": [route.length_m for route in routes]}
+            backend = self.sources.select(points=points, bounds=bounds)
+            _, routes, _, preview = backend.plan(request["start"], request["end"], roundtrip=roundtrip,
+                bounds=bounds, polygon=request.get("polygon"), route_mode=method, waypoints=via)
+            return {"map": preview, "lengths_m": [r.length_m for r in routes],
+                    "provider": preview["features"][0]["properties"].get("route_source",{}).get("provider","OSM")}
         finally:
             self.route_preview.release()
 
     def build(self, request, *, validate_only=False):
-        _fields(request, ("mode", "start", "end", "bounds", "name", "terrain", "road_scope", "settings", "formats",
+        _fields(request, ("mode", "start", "end", "bounds", "polygon", "route_mode", "waypoints", "map_snapshot_id", "name", "terrain", "road_scope", "settings", "formats",
                          "project_id","revision_token","scene_padding","network_padding"),
                 ("mode",))
         mode = request["mode"]
@@ -237,6 +300,10 @@ class _Studio:
         scope = request.get("road_scope", "motor")
         if scope not in ("all", "motor"):
             raise ValueError("请选择全部道路或机动车道。")
+        snapshot_id = request.get("map_snapshot_id")
+        if snapshot_id is not None and (not isinstance(snapshot_id,str) or not re.fullmatch(r"[0-9a-f]{64}",snapshot_id)):
+            raise ValueError("地图快照编号无效。")
+        snapshot = self.map_snapshots.load(snapshot_id) if snapshot_id and not validate_only else None
         settings = _scene_settings(request.get("settings", {}), mode)
         padding={}
         for k in ("scene_padding","network_padding"):
@@ -250,17 +317,11 @@ class _Studio:
                 or any(not isinstance(fmt, str) or fmt not in FORMATS for fmt in formats)):
             raise ValueError("导出格式须为 project、ac、obj、fbx 的列表。")
         formats = tuple(dict.fromkeys(("project", *formats)))
-        if mode in ("route", "roundtrip"):
-            if "bounds" in request and request["bounds"] is not None:
-                raise ValueError("路线范围由起终点确定。")
-            start, end = (_point_array(request.get(field)) for field in ("start", "end"))
-            bounds = None
-            backend = self.sources.select(points=(start, end))
-        else:
-            bounds = area_bounds(request.get("bounds"))
-            if mode == "terrain" and not terrain:
-                raise ValueError("纯地形模式需要启用地形。")
-            backend = self.sources.select(bounds=bounds)
+        area, points, method, via = _selection(request, mode)
+        bounds = area.bounds if area else None
+        if mode == "terrain" and not terrain:
+            raise ValueError("纯地形模式需要启用地形。")
+        backend = self.sources.select(points=points, bounds=bounds)
 
         target=self.jobs.library.writable(request["project_id"]) if "project_id" in request else None
         if target and request.get("revision_token",target["revision_token"])!=target["revision_token"]:
@@ -273,6 +334,7 @@ class _Studio:
             model, result = backend.build_with_model(
                 mode, directory, name=name, track_id=content_id, bounds=bounds, terrain=terrain, **padding,
                 start=request.get("start"), end=request.get("end"), road_scope=scope, settings=settings,
+                polygon=request.get("polygon"), route_mode=method, waypoints=via, map_snapshot=snapshot,
                 formats=formats, progress=section(progress, 0, 91),
             )
             return _job_result(model, result["scene"], result["outputs"], directory, progress)
@@ -453,6 +515,19 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/config":
             self._json(200, studio.sources.config())
+        elif path == "/api/materials":
+            from ..materials import material_catalog
+            catalog = material_catalog()
+            self._json(200, {**catalog, "materials": catalog["road"]+catalog["ground"]})
+        elif swatch := re.fullmatch(r"/api/materials/([a-z_]+)/preview\.png", path):
+            from ..surface_textures import material_preview
+            try:
+                data = material_preview(swatch[1])
+            except KeyError:
+                raise RequestError(404, "没有找到此材质。") from None
+            self._headers(200, "image/png", len(data))
+            if self.command != "HEAD":
+                self.wfile.write(data)
         elif path == "/api/map-overlay":
             self._json(200, studio.sources.overlay())
         elif match := _JOB_PATH.fullmatch(path):
@@ -465,7 +540,7 @@ class _Handler(BaseHTTPRequestHandler):
                 format_name = action.removeprefix("files/")
                 file = studio.jobs.output_file(identifier, format_name)
                 content_type = _DOWNLOAD_TYPES.get(format_name, "application/octet-stream")
-                self._file(file, content_type, attachment=action != "preview")
+                self._file(file, content_type, attachment=action != "preview" and format_name not in ("poster","minimap"))
             else:
                 raise RequestError(404, "没有找到此接口。")
         else:
@@ -477,7 +552,10 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path.startswith(("/api/projects", "/api/ac")) and project_api.write(self,path):
             return
-        if path == "/api/search":
+        if path == "/api/map-snapshots":
+            record = self._json_body(2 * _MIB)
+            self._json(201, {"id": self.server.studio.map_snapshots.save(record)})
+        elif path == "/api/search":
             body = _fields(self._json_body(), ("query", "limit"), ("query",))
             self._json(200, {"places": studio.sources.search(body["query"], body.get("limit", 5))})
         elif path == "/api/route":
