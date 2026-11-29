@@ -9,6 +9,7 @@ from shapely.ops import linemerge, unary_union
 from shapely.prepared import prep
 
 from ..geometry import _finish_mesh
+from .progress import checkpoint, update
 
 
 class Parts:
@@ -26,21 +27,23 @@ class Parts:
             j = (i + 1) % len(lower)
             self.faces.extend(((a, upper[i], lower[j]), (lower[j], upper[i], upper[j])))
 
-    def mesh(self):
+    def mesh(self, progress=None):
         if not self.faces:
             return None
         uvs = [((x + z) * .22, y * .22) for x, y, z in self.points]
-        return _finish_mesh(self.name, self.material, self.points, self.faces, uvs)
+        return _finish_mesh(self.name, self.material, self.points, self.faces, uvs, progress=progress)
 
 
 class GroundTriangles:
     """Sample the actual visible triangles so trees sit on coarse as well as fine DEM meshes."""
 
-    def __init__(self, mesh, step):
+    def __init__(self, mesh, step, progress=None):
         self.step = max(2., step)
         self.points = mesh.positions
         self.bins = {}
-        for face in mesh.triangles:
+        for i, face in enumerate(mesh.triangles):
+            if i % 512 == 0:
+                checkpoint(progress)
             a, b, c = (self.points[k] for k in face)
             xs, zs = (a[0], b[0], c[0]), (a[2], b[2], c[2])
             for i in range(floor(min(xs) / self.step), floor(max(xs) / self.step) + 1):
@@ -84,7 +87,7 @@ def _tree(crowns, trunks, x, y, z, rng):
         crowns.faces.append((low[0], low[i], low[i + 1]))
 
 
-def plant_trees(extent, masks, height, seed):
+def plant_trees(extent, masks, height, seed, progress=None):
     crowns, trunks = Parts("TREE_CANOPIES", "vegetation"), Parts("TREE_TRUNKS", "bark")
     region = extent.buffer(-3.5)
     if masks:
@@ -98,6 +101,7 @@ def plant_trees(extent, masks, height, seed):
     dx, dz = (right - left) / nx, (bottom - top) / nz
     rng, count = random.Random(seed), 0
     for j in range(nz):
+        update(progress, 95 * j / nz, f"正在布置植被 {j:,}/{nz:,} 行")
         for i in range(nx):
             x, z = left + (i + rng.uniform(.16, .84)) * dx, top + (j + rng.uniform(.16, .84)) * dz
             if not allowed.contains(Point(x, z)):
@@ -106,7 +110,7 @@ def plant_trees(extent, masks, height, seed):
             if ground is not None:
                 _tree(crowns, trunks, x, ground, z, rng)
                 count += 1
-    return [mesh for part in (crowns, trunks) if (mesh := part.mesh())], count
+    return [mesh for part in (crowns, trunks) if (mesh := part.mesh(progress))], count
 
 
 def _parts_of_line(geometry):
@@ -117,7 +121,7 @@ def _parts_of_line(geometry):
             yield from _parts_of_line(member)
 
 
-def _rail_run(mesh, line, surface, post_step):
+def _rail_run(mesh, line, surface, post_step, progress=None):
     # Keep bends as vertices. Additional subdivisions carry the road elevation.
     points = list(line.simplify(.12).segmentize(5.0).coords)
     if len(points) < 2:
@@ -125,6 +129,8 @@ def _rail_run(mesh, line, surface, post_step):
     prior = None
     stations, heights = [0.0], []
     for i, (x, z) in enumerate(points):
+        if i % 256 == 0:
+            checkpoint(progress)
         before, after = points[max(0, i - 1)], points[min(len(points) - 1, i + 1)]
         dx, dz = after[0] - before[0], after[1] - before[1]
         norm = max(1e-10, hypot(dx, dz))
@@ -146,6 +152,8 @@ def _rail_run(mesh, line, surface, post_step):
 
     count = max(1, ceil(stations[-1] / post_step))
     for i in range(count):
+        if i % 256 == 0:
+            checkpoint(progress)
         d = (i + .5) * stations[-1] / count
         b = max(1, min(len(points) - 1, bisect_left(stations, d)))
         a = b - 1
@@ -158,17 +166,21 @@ def _rail_run(mesh, line, surface, post_step):
         mesh.connect(lower, top)
 
 
-def build_guardrails(extent, layers, masks, profiles):
+def build_guardrails(extent, layers, masks, profiles, progress=None):
     barriers = Parts("1WALL_ROADSIDE", "rail")
     length = 0.
     inner = extent.buffer(-.22)
-    for layer, sections in layers.items():
-        if layer < 0:
-            continue
+    levels = [(layer, sections) for layer, sections in layers.items() if layer >= 0]
+    for i, (layer, sections) in enumerate(levels):
+        update(progress, 95 * i / len(levels), "正在布置路侧护栏")
         # Both open offsets stop at each road's ends. Removing all drivable
         # surfaces at this level leaves intersections and branch entrances open.
-        candidates = [section.line.offset_curve(side * (section.width / 2 + .85), quad_segs=2)
-                      for section in sections if section.motor for side in (-1, 1)]
+        candidates = []
+        for road in sections:
+            checkpoint(progress)
+            if road.motor:
+                candidates.extend(road.line.offset_curve(side * (road.width / 2 + .85), quad_segs=2)
+                                  for side in (-1, 1))
         if not candidates:
             continue
         rails = unary_union(candidates).intersection(inner).difference(masks[layer].buffer(.37, quad_segs=2))
@@ -177,10 +189,15 @@ def build_guardrails(extent, layers, masks, profiles):
             continue
         joined = linemerge(segments)
         sampler = profiles[layer]
-        for line in _parts_of_line(joined):
+        post_step = max(8., joined.length / 5000)
+        visible = list(_parts_of_line(joined))
+        for j, line in enumerate(visible):
+            if j % 16 == 0:
+                update(progress, (i + j / len(visible)) * 95 / len(levels),
+                       f"正在生成护栏 {j:,}/{len(visible):,} 段")
             if line.length < 4:
                 continue
-            _rail_run(barriers, line, lambda x, z: sampler.nearest(Point(x, z))[1],
-                      max(8., joined.length / 5000))
+            _rail_run(barriers, line, lambda x, z: sampler.nearest(Point(x, z), distance=False)[1],
+                      post_step, progress)
             length += line.length
-    return barriers.mesh(), round(length, 2)
+    return barriers.mesh(progress), round(length, 2)

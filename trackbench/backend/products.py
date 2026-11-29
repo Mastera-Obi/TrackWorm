@@ -18,6 +18,7 @@ from ..export import _staged_path, _track_id, export_ac, export_obj
 from ..geometry import Mesh, TrackModel
 from ..kn5 import MATERIALS
 from .fbx import export_fbx
+from .progress import checkpoint, section, update
 
 
 FORMATS = ("project", "ac", "obj", "fbx")
@@ -97,19 +98,25 @@ def _sequence(value, label):
     return value
 
 
-def _vectors(values, size, label):
+def _vectors(values, size, label, progress=None):
     result = []
-    for values_at_vertex in _sequence(values, label):
+    for index, values_at_vertex in enumerate(_sequence(values, label)):
+        if index % 2048 == 0:
+            checkpoint(progress)
         values_at_vertex = _sequence(values_at_vertex, label)
         if len(values_at_vertex) != size:
             raise ValueError(f"Each {label} entry must contain {size} values")
-        result.append(tuple(_finite(value) for value in values_at_vertex))
+        for value in values_at_vertex:
+            _finite(value)
+        result.append(tuple(values_at_vertex))
     return tuple(result)
 
 
-def _triangles(values, vertex_count):
+def _triangles(values, vertex_count, progress=None):
     result = []
-    for triangle in _sequence(values, "triangle"):
+    for face, triangle in enumerate(_sequence(values, "triangle")):
+        if face % 4096 == 0:
+            checkpoint(progress)
         triangle = _sequence(triangle, "triangle")
         if (len(triangle) != 3
                 or any(type(index) is not int or not 0 <= index < vertex_count for index in triangle)
@@ -129,18 +136,18 @@ def _model_record(model):
     return result
 
 
-def _read_mesh(record):
+def _read_mesh(record, progress=None):
     mesh = _record(record, (field.name for field in fields(Mesh)))
     name = _text(mesh["name"], "Mesh name")
     material = _text(mesh["material"], "Mesh material")
     if material not in MATERIALS:
         raise ValueError(f"Unknown mesh material {material!r}")
-    positions = _vectors(mesh["positions"], 3, "position")
-    normals = _vectors(mesh["normals"], 3, "normal")
-    uvs = _vectors(mesh["uvs"], 2, "UV")
+    positions = _vectors(mesh["positions"], 3, "position", progress)
+    normals = _vectors(mesh["normals"], 3, "normal", progress)
+    uvs = _vectors(mesh["uvs"], 2, "UV", progress)
     if len(positions) != len(normals) or len(positions) != len(uvs):
         raise ValueError("Mesh normals and UVs must match the vertex count")
-    return Mesh(name, material, positions, _triangles(mesh["triangles"], len(positions)), normals, uvs)
+    return Mesh(name, material, positions, _triangles(mesh["triangles"], len(positions), progress), normals, uvs)
 
 
 def _read_route(record):
@@ -161,7 +168,7 @@ def _read_route(record):
     return width, centerline, distances
 
 
-def _read_model(record):
+def _read_model(record, progress=None):
     model = _record(record, (field.name for field in fields(TrackModel)))
     name = _text(model["name"], "Project name")
     # A source label may be empty for a mesh built from a user's own data.
@@ -174,10 +181,14 @@ def _read_model(record):
     width, centerline, distances = _read_route(model)
     if not centerline and closed:
         raise ValueError("A terrain-only project requires open geometry")
-    meshes = tuple(_read_mesh(mesh) for mesh in _sequence(model["meshes"], "mesh"))
+    records = _sequence(model["meshes"], "mesh")
+    meshes = []
+    for index, mesh in enumerate(records):
+        update(progress, 100 * index / len(records), f"正在核对网格 {index + 1}/{len(records)}")
+        meshes.append(_read_mesh(mesh, progress))
     if not any(mesh.triangles for mesh in meshes):
         raise ValueError("A project requires at least one triangular mesh")
-    return TrackModel(name, source, closed, width, centerline, distances, meshes, elevation_source)
+    return TrackModel(name, source, closed, width, centerline, distances, tuple(meshes), elevation_source)
 
 
 def _drive_layouts(model, metadata):
@@ -211,7 +222,8 @@ def _zip_write(package, name, payload):
     package.writestr(info, payload, compress_type=zipfile.ZIP_DEFLATED, compresslevel=5)
 
 
-def _save_project(model_record, metadata_data, destination):
+def _save_project(model_record, metadata_data, destination, progress=None):
+    update(progress, 0, "正在写出工程网格")
     entries = {_MODEL_ENTRY: _json_bytes(model_record), _METADATA_ENTRY: metadata_data}
     for name, data in entries.items():
         _check_size(name, len(data))
@@ -230,7 +242,20 @@ def _save_project(model_record, metadata_data, destination):
         with zipfile.ZipFile(staged, "w") as package:
             _zip_write(package, _MANIFEST_ENTRY, _json_bytes(manifest, pretty=True))
             for name, data in entries.items():
-                _zip_write(package, name, data)
+                if progress is None or name != _MODEL_ENTRY:
+                    _zip_write(package, name, data)
+                    continue
+                size = len(data)
+                info = zipfile.ZipInfo(name)
+                info.external_attr = 0o644 << 16
+                info.compress_type = zipfile.ZIP_DEFLATED
+                info._compresslevel = 5
+                with package.open(info, "w") as output:
+                    for index in range(0, size, 1024 * 1024):
+                        update(progress, 35 + 60 * index / size, "正在压缩工程网格")
+                        output.write(memoryview(data)[index:index + 1024 * 1024])
+        checkpoint(progress)
+    update(progress, 100, "独立工程已写出")
     return {"path": str(destination.resolve()), "version": PROJECT_VERSION}
 
 
@@ -241,7 +266,7 @@ def write_project(model: TrackModel, metadata: dict, destination: Path) -> dict:
     return _save_project(model_record, _json_bytes(_metadata_object(metadata), pretty=True), destination)
 
 
-def load_project(path: Path) -> tuple[TrackModel, dict]:
+def load_project(path: Path, *, progress=None) -> tuple[TrackModel, dict]:
     """Validate and read a project ZIP entirely in memory without extracting files."""
     try:
         with zipfile.ZipFile(path) as package:
@@ -265,16 +290,26 @@ def load_project(path: Path) -> tuple[TrackModel, dict]:
 
             def read_entry(name):
                 digest = _record(entries[name], ("size", "sha256"))
-                data = package.read(name)
+                if progress is not None and name == _MODEL_ENTRY:
+                    data = bytearray()
+                    total = package.getinfo(name).file_size
+                    with package.open(name) as source:
+                        for block in iter(lambda: source.read(1024 * 1024), b""):
+                            data.extend(block)
+                            update(progress, 56 * len(data) / max(1, total), "正在解压工程网格")
+                    update(progress, 59, "正在解析工程网格")
+                else:
+                    data = package.read(name)
                 if (type(digest["size"]) is not int or digest["size"] != len(data)
                         or digest["sha256"] != hashlib.sha256(data).hexdigest()):
                     raise ValueError(f"Project checksum mismatch in {name}")
                 return _read_json(data, name)
 
-            model = _read_model(read_entry(_MODEL_ENTRY))
+            model = _read_model(read_entry(_MODEL_ENTRY), section(progress, 60, 92))
             metadata = _metadata_object(read_entry(_METADATA_ENTRY))
     except zipfile.BadZipFile as exc:
         raise ValueError(f"Invalid project ZIP: {exc}") from exc
+    update(progress, 100, "已读取独立工程")
     return model, metadata
 
 
@@ -344,7 +379,7 @@ def _publish(staged_files, directory):
 
 
 def export_products(model: TrackModel, output_dir: Path, metadata: dict, *, track_id=None,
-                    formats=FORMATS) -> dict:
+                    formats=FORMATS, progress=None) -> dict:
     """Build any combination of project, AC ZIP, mesh OBJ and editable FBX."""
     if isinstance(formats, str):
         formats = (formats,)
@@ -352,7 +387,7 @@ def export_products(model: TrackModel, output_dir: Path, metadata: dict, *, trac
     if not requested or any(fmt not in FORMATS for fmt in requested):
         raise ValueError("Choose one or more of these output formats: " + ", ".join(FORMATS))
     model_record = _model_record(model)
-    _read_model(model_record)
+    _read_model(model_record, section(progress, 0, 18))
     metadata_data = _json_bytes(_metadata_object(metadata), pretty=True)
     _check_size(_METADATA_ENTRY, len(metadata_data))
     attribution_text = _attribution(model, metadata)
@@ -363,26 +398,28 @@ def export_products(model: TrackModel, output_dir: Path, metadata: dict, *, trac
     files = []
     with tempfile.TemporaryDirectory(prefix=".trackbench-", dir=directory) as temp:
         stage = Path(temp)
-        for fmt in requested:
+        for index, fmt in enumerate(requested):
+            portion = 78 / len(requested)
+            step = section(progress, 18 + portion * index, 18 + portion * (index + 1))
             if fmt == "project":
                 file = stage / f"{content_id}.twproj"
-                details = _save_project(model_record, metadata_data, file)
+                details = _save_project(model_record, metadata_data, file, step)
             elif fmt == "ac":
                 if not model.centerline or not any(m.material == "road" and m.triangles for m in model.meshes):
                     result["skipped"][fmt] = "Assetto Corsa needs a driving route with road geometry"
                     continue
                 file = stage / f"{content_id}.zip"
-                details = export_ac(model, file, content_id, layouts=_drive_layouts(model, metadata))
+                details = export_ac(model, file, content_id, layouts=_drive_layouts(model, metadata), progress=step)
                 prefix = f"content/tracks/{content_id}/"
                 with zipfile.ZipFile(file, "a") as package:
                     _zip_write(package, prefix + "DATA_SOURCES.json", metadata_data)
                     _zip_write(package, prefix + "ATTRIBUTION.txt", attribution_text.encode("utf-8"))
             elif fmt == "obj":
                 file = stage / f"{content_id}.obj"
-                details = export_obj(model, file)
+                details = export_obj(model, file, progress=step)
             else:
                 file = stage / f"{content_id}.fbx"
-                details = export_fbx(model, file)
+                details = export_fbx(model, file, progress=step)
             result[fmt] = {**details, "path": str(directory / file.name)}
             files.append(file)
         metadata_file = stage / f"{content_id}.sources.json"
@@ -394,5 +431,7 @@ def export_products(model: TrackModel, output_dir: Path, metadata: dict, *, trac
             "attribution_path": str(directory / attribution_file.name),
         }
         files.extend((metadata_file, attribution_file))
+        update(progress, 96, "正在核对导出文件")
         _publish(files, directory)
+    update(progress, 100, "导出文件就绪")
     return result

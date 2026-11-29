@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import math
 from typing import Iterable
 
+from .backend.progress import checkpoint, section, update
 from .route import DEMO_SOURCE, GeoPoint, HeightTile, METRES_PER_DEGREE, Route, longitude_delta
 
 
@@ -125,12 +126,14 @@ def _interpolate_missing(heights, stations, cycle=None):
 
 
 def _resolved_controls(route: Route, projection: _Projection, closed: bool,
-                       tiles: tuple[HeightTile, ...]):
+                       tiles: tuple[HeightTile, ...], progress=None):
     positions = []
     heights = []
     has_route_height = False
     has_tile_height = False
-    for point in route.points:
+    for i, point in enumerate(route.points):
+        if i % 512 == 0:
+            checkpoint(progress)
         x, z = projection.planar(point)
         here = (x, 0.0, z)
         if positions and _horizontal(positions[-1], here) < 0.02:
@@ -167,9 +170,11 @@ def _resolved_controls(route: Route, projection: _Projection, closed: bool,
     return resolved, datum, label, has_route_height
 
 
-def _rounded_vertices(points: list[Vec3], settings: Settings) -> list[Vec3]:
+def _rounded_vertices(points: list[Vec3], settings: Settings, progress=None) -> list[Vec3]:
     output = []
     for index, control in enumerate(points):
+        if index % 512 == 0:
+            checkpoint(progress)
         if not settings.closed and index in (0, len(points) - 1):
             output.append(control)
             continue
@@ -264,11 +269,13 @@ def _at_grade_intersection(first: Vec3, second: Vec3, other_first: Vec3, other_s
     return abs(height - other_height) < 3.0
 
 
-def _check_at_grade_crossings(line: tuple[Vec3, ...], settings: Settings) -> None:
+def _check_at_grade_crossings(line: tuple[Vec3, ...], settings: Settings, progress=None) -> None:
     cells = defaultdict(list)
     segments = tuple(zip(line, line[1:]))
     cell_size = max(6.0, settings.width, max(_horizontal(a, b) for a, b in segments))
     for index, (first, second) in enumerate(segments):
+        if index % 256 == 0:
+            checkpoint(progress)
         if _horizontal(first, second) <= 1e-8:
             raise ValueError("线路采样后出现重合点。请检查折返或降低采样间距。")
         rect = tuple(
@@ -298,9 +305,11 @@ def _triangle_normal(first: Vec3, second: Vec3, third: Vec3) -> Vec3:
     )
 
 
-def _finish_mesh(name, material, positions, triangles, uvs, seams=()) -> Mesh:
+def _finish_mesh(name, material, positions, triangles, uvs, seams=(), *, progress=None) -> Mesh:
     summed = [[0.0, 0.0, 0.0] for _ in positions]
-    for face in triangles:
+    for i, face in enumerate(triangles):
+        if i % 512 == 0:
+            checkpoint(progress)
         direction = _triangle_normal(*(positions[index] for index in face))
         if material == "road" and direction[1] <= 1e-7:
             raise ValueError("当前道路宽度在急弯处造成路面重叠。可缩小道路宽度或增大弯道半径。")
@@ -317,7 +326,7 @@ def _finish_mesh(name, material, positions, triangles, uvs, seams=()) -> Mesh:
     return Mesh(name, material, tuple(positions), tuple(triangles), tuple(normals), tuple(uvs))
 
 
-def _band(name, material, line, right, stations, offsets, lift, closed) -> Mesh:
+def _band(name, material, line, right, stations, offsets, lift, closed, progress=None) -> Mesh:
     positions, uvs, triangles = [], [], []
     for (x, y, z), (east, south), distance in zip(line, right, stations):
         for offset in offsets:
@@ -326,10 +335,10 @@ def _band(name, material, line, right, stations, offsets, lift, closed) -> Mesh:
     for base in range(0, len(positions) - 2, 2):
         triangles.extend(((base, base + 2, base + 1), (base + 1, base + 2, base + 3)))
     seams = ((0, len(positions) - 2), (1, len(positions) - 1)) if closed else ()
-    return _finish_mesh(name, material, positions, triangles, uvs, seams)
+    return _finish_mesh(name, material, positions, triangles, uvs, seams, progress=progress)
 
 
-def _rail(name, line, right, stations, offset, closed) -> Mesh:
+def _rail(name, line, right, stations, offset, closed, progress=None) -> Mesh:
     positions, uvs, triangles = [], [], []
     corners = ((-0.09, 0.11), (0.09, 0.11), (0.09, 0.89), (-0.09, 0.89))
     for (x, y, z), (east, south), distance in zip(line, right, stations):
@@ -345,7 +354,7 @@ def _rail(name, line, right, stations, offset, closed) -> Mesh:
     seams = tuple((index, tail + index) for index in range(4)) if closed else ()
     if not closed:
         triangles.extend(((0, 3, 2), (0, 2, 1), (tail, tail + 2, tail + 3), (tail, tail + 1, tail + 2)))
-    return _finish_mesh(name, "rail", positions, triangles, uvs, seams)
+    return _finish_mesh(name, "rail", positions, triangles, uvs, seams, progress=progress)
 
 
 def _closest_segment(x: float, z: float, first: Vec3, second: Vec3) -> tuple[float, float]:
@@ -357,7 +366,7 @@ def _closest_segment(x: float, z: float, first: Vec3, second: Vec3) -> tuple[flo
     return dist2, height
 
 
-def _ground(line, width, projection, datum, tiles, demo) -> tuple[Mesh, bool]:
+def _ground(line, width, projection, datum, tiles, demo, progress=None) -> tuple[Mesh, bool]:
     margin = max(30.0, width * 3)
     x_low, x_high = min(point[0] for point in line) - margin, max(point[0] for point in line) + margin
     z_low, z_high = min(point[2] for point in line) - margin, max(point[2] for point in line) + margin
@@ -380,6 +389,8 @@ def _ground(line, width, projection, datum, tiles, demo) -> tuple[Mesh, bool]:
     positions, uvs, triangles = [], [], []
     used_hgt = False
     for row in range(rows):
+        if row % 4 == 0:
+            update(progress, 95 * row / rows, f"正在生成地形网格 {row}/{rows} 行")
         z = z_low + row * dz
         for col in range(cols):
             x = x_low + col * dx
@@ -415,10 +426,10 @@ def _ground(line, width, projection, datum, tiles, demo) -> tuple[Mesh, bool]:
                 a = (row - 1) * cols + col - 1
                 b, c = a + 1, a + cols
                 triangles.extend(((a, c, b), (b, c, c + 1)))
-    return _finish_mesh("1GRASS_TERRAIN", "terrain", positions, triangles, uvs), used_hgt
+    return _finish_mesh("1GRASS_TERRAIN", "terrain", positions, triangles, uvs, progress=progress), used_hgt
 
 
-def build_track(route: Route, settings: Settings, height_tiles=()) -> TrackModel:
+def build_track(route: Route, settings: Settings, height_tiles=(), *, progress=None) -> TrackModel:
     """Build a sampled centerline, road, edge paint, and optional terrain or rails."""
     if not math.isfinite(settings.width) or settings.width <= 0:
         raise ValueError("路宽需要大于 0 米。")
@@ -427,12 +438,13 @@ def build_track(route: Route, settings: Settings, height_tiles=()) -> TrackModel
     if not route.points:
         raise ValueError("请先导入一条路线。")
 
+    update(progress, 0, "正在校准导入路线")
     tiles = tuple(height_tiles)
     projection = _Projection.for_origin(route.points[0])
     controls, datum, elevation_source, has_route_height = _resolved_controls(
-        route, projection, settings.closed, tiles
+        route, projection, settings.closed, tiles, progress
     )
-    line = _sample(_rounded_vertices(controls, settings), settings)
+    line = _sample(_rounded_vertices(controls, settings, progress), settings)
     if tiles and not has_route_height:
         heights = [_tile_height(tiles, *projection.geographic(x, z)) for x, _, z in line]
         if any(height is not None for height in heights):
@@ -448,24 +460,28 @@ def build_track(route: Route, settings: Settings, height_tiles=()) -> TrackModel
             elevation_source = "本地 HGT"
             if any(height is None for height in heights):
                 elevation_source += " · 缺口按线路插值"
-    _check_at_grade_crossings(line, settings)
+    update(progress, 22, "正在核对道路相交")
+    _check_at_grade_crossings(line, settings, progress)
+    update(progress, 38, "正在生成道路网格")
     stations = _chain(line, math.dist)
     right = tuple(_right_at(line, index, settings.closed) for index in range(len(line)))
     half = settings.width / 2
-    meshes = [_band("1ROAD_MAIN", "road", line, right, stations, (-half, half), 0, settings.closed)]
+    meshes = [_band("1ROAD_MAIN", "road", line, right, stations, (-half, half), 0, settings.closed, progress)]
     paint_width = min(0.12, half * 0.10)
     paint_center = half - min(0.30, half * 0.25)
     for side, sign in (("L", -1), ("R", 1)):
         offset = sign * paint_center
         meshes.append(_band(f"edge_paint_{side}", "paint", line, right, stations,
                             (offset - paint_width / 2, offset + paint_width / 2), 0.015,
-                            settings.closed))
+                            settings.closed, progress))
     if settings.terrain:
-        terrain, used_hgt = _ground(line, settings.width, projection, datum, tiles, route.source == DEMO_SOURCE)
+        terrain, used_hgt = _ground(line, settings.width, projection, datum, tiles, route.source == DEMO_SOURCE,
+                                    section(progress, 48, 92))
         meshes.append(terrain)
         elevation_source += " · HGT 地形" if used_hgt else " · 合成周边地形"
     if settings.guardrails:
         meshes.extend(_rail(f"1WALL_BARRIER_{side}", line, right, stations, (half + 0.48) * sign,
-                            settings.closed) for side, sign in (("L", -1), ("R", 1)))
+                            settings.closed, progress) for side, sign in (("L", -1), ("R", 1)))
+    update(progress, 100, "导入路线建模完成")
     return TrackModel(route.name, route.source, settings.closed, settings.width, line, stations,
                       tuple(meshes), elevation_source)

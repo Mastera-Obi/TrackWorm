@@ -116,15 +116,20 @@ class _SelectedBackend(MapBackend):
         self.road_source, self.tiles, self.use_bundled = road_source, tiles, use_bundled
         self.coverage = road_source.bounds if road_source else sample_bounds if use_bundled else None
 
-    def network(self, bounds):
+    def route_endpoint(self):
+        return None if self.road_source is not None or self.use_bundled else self.online.route_endpoint()
+
+    def network(self, bounds, *, progress=None):
         if self.road_source is not None:
             return self.road_source.network
-        return (self.bundled if self.use_bundled else self.online).network(bounds)
+        return (self.bundled if self.use_bundled else self.online).network(bounds, progress=progress)
 
-    def elevation(self, bounds):
+    def elevation(self, bounds, *, progress=None):
         selected = _tiles_in(bounds, self.tiles)
         if not selected:
-            return (self.bundled if _inside(self.sample_bounds, bounds) else self.online).elevation(bounds)
+            return (self.bundled if _inside(self.sample_bounds, bounds) else self.online).elevation(
+                bounds, progress=progress,
+            )
         if len(selected) == 1:
             return selected[0].provider
 

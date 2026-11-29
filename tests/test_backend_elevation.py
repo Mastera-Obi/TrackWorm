@@ -1,5 +1,7 @@
+from array import array
 import io
 import json
+import math
 from pathlib import Path
 import struct
 import tempfile
@@ -9,7 +11,7 @@ from urllib.error import HTTPError
 import zlib
 
 from trackbench.backend.elevation import (
-    ATTRIBUTION_URL, DATASET_URL, ElevationError, fetch_elevation, load_local_elevation,
+    ATTRIBUTION_URL, DATASET_URL, ElevationError, _mapzen_repairs, fetch_elevation, load_local_elevation,
 )
 
 
@@ -64,6 +66,34 @@ def _request_tile(request):
 
 
 class ElevationTests(unittest.TestCase):
+    def test_default_mapzen_repairs_a_narrow_false_depression_and_keeps_raw_png(self):
+        zoom, x, y, col, row = 15, 17000, 13000, 128, 128
+        width = 2 ** zoom * 256
+        lon = 360 * (x * 256 + col + .5) / width - 180
+        lat = math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * (y * 256 + row + .5) / width))))
+        bounds = (lat - .00001, lon - .00001, lat + .00001, lon + .00001)
+
+        def height(i, j):
+            return _rgb({(col, row): -3700, (col, row - 1): -2923,
+                         (col - 1, row): 82}.get((i, j), 310))
+
+        png = _terrarium_png(height)
+        with patch("trackbench.backend.elevation.urlopen", side_effect=lambda *a, **k: io.BytesIO(png)):
+            fixed = fetch_elevation(bounds, self.path)
+            original = fetch_elevation(bounds, self.path, endpoint="https://example.invalid/{z}/{x}/{y}.png")
+        self.assertAlmostEqual(fixed.height(lat, lon), 310, places=5)
+        self.assertAlmostEqual(original.height(lat, lon), -3700, places=4)
+        self.assertEqual(fixed.provenance["elevation_repair"]["spike_pixels"], 2)
+        self.assertEqual(fixed.provenance["elevation_repair"]["fringe_pixels"], 1)
+        self.assertNotIn("elevation_repair", original.provenance)
+        self.assertTrue(all(path.read_bytes() == png for path in self.path.rglob("*.png")))
+
+    def test_repair_preserves_continuous_lowland_and_deep_sea(self):
+        tiles = array("f", [20.0] * 128 + [-425.0] * 32 + [-1600.0] * 96) * 256
+        repaired, count = _mapzen_repairs({(15, 0, 0): tiles}, 15)
+        self.assertEqual(repaired, {})
+        self.assertEqual(count, 0)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

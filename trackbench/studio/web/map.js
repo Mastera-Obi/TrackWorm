@@ -5,7 +5,7 @@ const pathTypes = new Set(['path','footway','steps','cycleway','bridleway','pede
 const majorTypes = new Set(['motorway','trunk','primary','secondary','tertiary']);
 const toBounds = b => L.latLngBounds([b[0],b[1]], [b[2],b[3]]);
 const fromBounds = b => [b.getSouth(),b.getWest(),b.getNorth(),b.getEast()];
-const osmCredit = '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>';
+const osmCredit = '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a> · <a href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noopener">修订地图</a>';
 const demCredit = 'DEM <a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noopener">Mapzen Terrain Tiles</a>';
 
 function roadStyle(feature) {
@@ -54,7 +54,7 @@ export function createMap(config, events) {
   el('base-osm').disabled=!tiles;
   const roads = L.layerGroup().addTo(map);
   const labels = L.layerGroup().addTo(map);
-  let labelCandidates = [], labelMarkers = new Map(), routeLine, rectangle, searchMarker, importSource = !source.equals(sample);
+  let labelCandidates = [], labelMarkers = new Map(), routeLine, rectangle, searchMarker, importSource = !source.equals(sample), overlayFeatures=[];
   let mode = 'route',tool = 'a',selectedBounds = null, drawing = null;
   const points = {a:null,b:null}, handles = [];
   const selectedStyle = {renderer:selectionRenderer,color:'#32684d',weight:2.2,fillColor:'#90b567',fillOpacity:.18,dashArray:'7 4',interactive:false};
@@ -95,6 +95,7 @@ export function createMap(config, events) {
   }
   function loadOverlay(data) {
     if (!Array.isArray(data?.features)) return;
+    overlayFeatures=data.features;
     roads.clearLayers();
     const options = {renderer:roadRenderer,interactive:false,smoothFactor:1.1};
     const casing = L.geoJSON(data,{...options,filter:f=>!pathTypes.has(f.properties?.highway),style:f=>({color:majorTypes.has(f.properties?.highway)?'#a58a62':'#87978a',weight:roadStyle(f).weight+1.7,opacity:.9})});
@@ -207,6 +208,7 @@ export function createMap(config, events) {
   } else {map.fitBounds(source,{padding:[20,20],maxZoom:18});}
   backdrop();
   return {configure,loadOverlay,endpoint,route,setBounds,fit,focus,found,cancelDrawing,resetSource,
+    constructionSnapshot:()=>({roads:overlayFeatures,sampleBounds:config.sample_bounds,sourceBounds:fromBounds(source),source:sourceConfig.source_label}),
     resize:()=>map.invalidateSize({pan:false,animate:false}),sample,
     distance:(a,b)=>map.distance(a,b)};
 }

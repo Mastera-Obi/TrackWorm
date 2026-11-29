@@ -13,6 +13,7 @@ import zlib
 from ..export import _staged_path
 from ..geometry import Mesh, TrackModel
 from ..kn5 import MATERIALS
+from .progress import checkpoint, update
 
 
 VERSION = 7400
@@ -68,7 +69,8 @@ def _write_property(file, value):
         raise TypeError(f"Unsupported FBX property {type(value).__name__}")
 
 
-def _write_node(file, node):
+def _write_node(file, node, progress=None):
+    checkpoint(progress)
     name = node.name.encode("ascii")
     start = file.tell()
     file.write(END_RECORD)
@@ -77,8 +79,10 @@ def _write_node(file, node):
     for prop in node.properties:
         _write_property(file, prop)
     properties_size = file.tell() - properties_start
-    for child in node.children:
-        _write_node(file, child)
+    for index, child in enumerate(node.children):
+        if node.name == "Objects":
+            update(progress, 92 * index / len(node.children), "正在转换 FBX 网格")
+        _write_node(file, child, progress)
     if node.children:
         file.write(END_RECORD)
     end = file.tell()
@@ -212,17 +216,18 @@ def _scene(meshes):
     )
 
 
-def export_fbx(track: TrackModel, destination: Path) -> dict:
+def export_fbx(track: TrackModel, destination: Path, *, progress=None) -> dict:
     """Write metric Y-up FBX with one editable mesh per populated source mesh."""
     meshes = tuple(mesh for mesh in track.meshes if mesh.triangles)
     if not meshes:
         raise ValueError("FBX export requires at least one triangle")
+    update(progress, 0, "正在准备 FBX 模型")
     with _staged_path(destination, ".fbx") as staged:
         with staged.open("wb") as file:
             file.write(MAGIC)
             file.write(struct.pack("<I", VERSION))
             for node in _scene(meshes):
-                _write_node(file, node)
+                _write_node(file, node, progress)
             file.write(END_RECORD)
             file.write(FOOTER_START)
             file.write(bytes(4))
@@ -230,6 +235,8 @@ def export_fbx(track: TrackModel, destination: Path) -> dict:
             file.write(struct.pack("<I", VERSION))
             file.write(bytes(120))
             file.write(FOOTER_END)
+        checkpoint(progress)
+    update(progress, 100, "FBX 模型已写出")
     return {
         "path": str(Path(destination).resolve()),
         "vertices": sum(len(mesh.positions) for mesh in meshes),

@@ -10,10 +10,13 @@ import os
 from pathlib import Path
 
 from ..route import GeoPoint, distance
+from . import build_view
 from .elevation import fetch_elevation, load_local_elevation
 from .geography import Bounds
-from .osm import OSM_ATTRIBUTION, Place, fetch_network, find_route, load_network, search_places
+from .online_route import DEFAULT_OSRM, plan_online
+from .osm import OSM_ATTRIBUTION, Place, ProviderFailure, fetch_network, find_route, load_network, search_places
 from .products import FORMATS, export_products, load_project
+from .progress import checkpoint, section, update
 from .scene import SceneSettings, build_scene
 
 
@@ -63,7 +66,7 @@ def place_record(place):
 
 
 def route_record(route, requested_from, requested_to, direction):
-    return {
+    feature = {
         "type": "Feature",
         "geometry": {"type": "LineString", "coordinates": [[point.lon, point.lat] for point in route.points]},
         "properties": {
@@ -74,18 +77,24 @@ def route_record(route, requested_from, requested_to, direction):
             "way_count": len(set(route.way_ids)),
         },
     }
+    if route.provenance is not None:
+        feature["properties"]["route_source"] = route.provenance
+    return feature
 
 
-def network_digest(network):
+def network_digest(network, progress=None):
     def encode(value):
         return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
 
     digest = sha256()
-    for record in chain(
+    total = len(network.nodes) + len(network.ways) + len(network.restrictions)
+    for index, record in enumerate(chain(
         ((key, node.lat, node.lon, node.elevation) for key, node in sorted(network.nodes.items())),
         ((way.id, way.nodes, way.tags) for way in sorted(network.ways, key=lambda way: way.id)),
         (asdict(rule) for rule in network.restrictions),
-    ):
+    )):
+        if progress is not None and index % 2048 == 0:
+            update(progress, index / max(1, total) * 100, "正在核对路网来源")
         digest.update(encode(record))
         digest.update(b"\n")
     return digest.hexdigest()
@@ -110,16 +119,22 @@ class MapBackend:
     def local_elevation(self):
         return load_local_elevation(self.local_dem) if self.local_dem else None
 
-    def network(self, bounds):
+    def network(self, bounds, *, progress=None):
+        update(progress, 0, "正在读取 OSM 路网")
         if self.local_network is not None:
+            update(progress, 100, "本地 OSM 路网就绪")
             return self.local_network
-        return fetch_network(bounds.as_tuple(), self.cache_dir, endpoint=self.overpass)
+        kwargs = {"progress": progress} if progress is not None else {}
+        return fetch_network(bounds.as_tuple(), self.cache_dir, endpoint=self.overpass, **kwargs)
 
-    def elevation(self, bounds):
+    def elevation(self, bounds, *, progress=None):
+        update(progress, 0, "正在读取 DEM 高程")
         if self.local_elevation is not None:
+            update(progress, 100, "本地 DEM 高程就绪")
             return self.local_elevation
+        kwargs = {"progress": progress} if progress is not None else {}
         return fetch_elevation(bounds.as_tuple(), self.cache_dir, max_tiles=self.dem_tiles,
-                               max_zoom=self.dem_zoom, endpoint=self.terrain_endpoint)
+                               max_zoom=self.dem_zoom, endpoint=self.terrain_endpoint, **kwargs)
 
     def search(self, query, *, bounds=None, limit=5):
         region = area_bounds(bounds) if bounds is not None else None
@@ -152,13 +167,21 @@ class MapBackend:
         row = results[i - 1]
         return Place(row["name"], GeoPoint(row["lat"], row["lon"]), row["source"])
 
+    def route_endpoint(self):
+        if self.overpass or self.local_network is not None:
+            return None
+        endpoint = os.environ.get("TRACKBENCH_OSRM", "").strip()
+        return None if endpoint.casefold() == "off" else endpoint or DEFAULT_OSRM
+
     def plan(self, start, end, *, roundtrip=False, bounds=None, network_padding=700, scene_padding=100,
-             start_match=None, end_match=None):
+             start_match=None, end_match=None, progress=None):
         if not all(type(value) in (float, int) and isfinite(value) and value >= 10
                    for value in (network_padding, scene_padding)):
             raise ValueError("路网留边和地形留边须至少为 10 米。")
+        update(progress, 0, "正在核对地图起点与终点")
         selected = area_bounds(bounds) if bounds is not None else None
         a = self.select(start, bounds=selected, match=start_match)
+        checkpoint(progress)
         b = self.select(end, bounds=selected, match=end_match)
         if selected and not all(contains(selected, place.point) for place in (a, b)):
             raise ValueError("起终点须在查询矩形内。")
@@ -166,11 +189,32 @@ class MapBackend:
         if roundtrip:
             directions.append((b, a, "return"))
 
-        network = self.network(selected or Bounds.around((a.point, b.point), network_padding))
-        try:
-            routes = [find_route(network, left.point, right.point) for left, right, _ in directions]
-        except ValueError as error:
-            raise ValueError(f"当前路网无法完成选定方向。可扩大查询范围或换用连通的本地路网。{error}") from error
+        endpoint, network_start, network_end = self.route_endpoint(), 10, 45
+        network = None
+        if endpoint is not None:
+            try:
+                network, routes = plan_online(
+                    [(left.point, right.point) for left, right, _ in directions],
+                    self.cache_dir, endpoint, progress=section(progress, 10, 70),
+                )
+            except ProviderFailure as error:
+                if not error.transient:
+                    raise
+                network_start, network_end = 70, 83
+                update(progress, 70, "在线驾驶服务暂不可用，正在复用或查询 OSM 路网")
+        if network is None:
+            region = selected or Bounds.around((a.point, b.point), network_padding)
+            update(progress, network_start, "读取 OSM 道路资料")
+            network = (self.network(region) if progress is None else
+                       self.network(region, progress=section(progress, network_start, network_end)))
+            try:
+                routes = []
+                for index, (left, right, label) in enumerate(directions):
+                    percent = network_end + index * (90 - network_end) / len(directions)
+                    update(progress, percent, f"正在规划{'去程' if label == 'outbound' else '返程'}路线")
+                    routes.append(find_route(network, left.point, right.point, progress=progress))
+            except ValueError as error:
+                raise ValueError(f"当前路网无法完成选定方向。可扩大查询范围或换用连通的本地路网。{error}") from error
         points = [point for route in routes for point in route.points]
         if selected and not all(contains(selected, point) for point in points):
             raise ValueError("线路经过查询矩形外，只能生成完整线路。请扩大查询范围。")
@@ -179,22 +223,26 @@ class MapBackend:
             "type": "FeatureCollection",
             "features": [route_record(route, *direction) for route, direction in zip(routes, directions)],
         }
+        if network.provenance:
+            preview["route_source"] = network.provenance
+        update(progress, 100, "线路规划完成")
         return network, routes, scene_bounds, preview
 
     def build(self, mode, output_dir, *, name="OSM Road Scene", track_id=None, bounds=None,
               start=None, end=None, start_match=None, end_match=None, scene_padding=100, network_padding=700,
-              terrain=True, road_scope="motor", settings=None, formats=FORMATS):
+              terrain=True, road_scope="motor", settings=None, formats=FORMATS, progress=None):
         _, report = self.build_with_model(
             mode, output_dir, name=name, track_id=track_id, bounds=bounds, start=start, end=end,
             start_match=start_match, end_match=end_match, scene_padding=scene_padding,
             network_padding=network_padding, terrain=terrain, road_scope=road_scope,
-            settings=settings, formats=formats,
+            settings=settings, formats=formats, progress=progress,
         )
         return report
 
     def build_with_model(self, mode, output_dir, *, name="OSM Road Scene", track_id=None, bounds=None,
                          start=None, end=None, start_match=None, end_match=None, scene_padding=100,
-                         network_padding=700, terrain=True, road_scope="motor", settings=None, formats=FORMATS):
+                         network_padding=700, terrain=True, road_scope="motor", settings=None, formats=FORMATS,
+                         progress=None):
         """Return the exported model and the usual build report for live previews."""
         if mode not in MODES:
             raise ValueError("建模模式须为 route、roundtrip、area 或 terrain。")
@@ -207,28 +255,43 @@ class MapBackend:
         roads = mode != "terrain"
         if not roads and not terrain:
             raise ValueError("纯地形模式需要启用地形。")
+        update(progress, 0, "正在准备建模范围")
         routes, map_preview = (), None
+        route_progress = {"progress": section(progress, 0, 20)} if progress is not None else {}
         if mode in ("route", "roundtrip"):
             network, routes, bounds, map_preview = self.plan(
                 start, end, roundtrip=mode == "roundtrip", bounds=bounds, scene_padding=scene_padding,
-                network_padding=network_padding, start_match=start_match, end_match=end_match,
+                network_padding=network_padding, start_match=start_match, end_match=end_match, **route_progress,
             )
         else:
             bounds = area_bounds(bounds)
-            network = self.network(bounds) if roads else None
+            network = self.network(bounds, **route_progress) if roads else None
 
-        elevation = self.elevation(bounds)
+        visual=getattr(progress, "geometry", None)
+        if visual:
+            visual(build_view.road_layer(bounds,network,map_preview,road_scope))
+        update(progress, 20, "正在取得 DEM 高程数据")
+        height_progress = {"progress": section(progress, 20, 34)} if progress is not None else {}
+        elevation = self.elevation(bounds, **height_progress)
+        if visual and terrain:
+            visual(build_view.dem_layer(bounds,elevation))
         model, scene = build_scene(bounds, elevation, network=network, routes=routes, mode=mode,
                                    roads=roads, terrain=terrain, road_scope=road_scope, settings=settings,
-                                   name=name.strip())
+                                   name=name.strip(), progress=section(progress, 34, 73))
+        if visual and (settings.vegetation or settings.guardrails):
+            visual(build_view.furniture_layer(bounds,model))
+        update(progress, 73, "正在记录地图与高程来源")
         layouts = scene.pop("layouts")
         if layouts:
             scene["layouts"] = list(layouts)
         osm = None
         attribution = []
         if network is not None:
-            osm = {"source": network.source, "attribution": OSM_ATTRIBUTION, "network_sha256": network_digest(network),
+            osm = {"source": network.source, "attribution": OSM_ATTRIBUTION,
+                   "network_sha256": network_digest(network, section(progress, 73, 76)),
                    "input_nodes": len(network.nodes), "input_ways": len(network.ways)}
+            if getattr(network, "provenance", None):
+                osm["provenance"] = network.provenance
             attribution.append(OSM_ATTRIBUTION)
         for key in ("attribution", "attribution_url", "data_sources_url"):
             if key in elevation.provenance:
@@ -237,7 +300,9 @@ class MapBackend:
                     "attribution": attribution, "settings": asdict(settings)}
         if layouts:
             metadata["drive_layouts"] = layouts
-        result = export_products(model, output_dir, metadata, track_id=track_id, formats=formats)
+        checkpoint(progress)
+        result = export_products(model, output_dir, metadata, track_id=track_id, formats=formats,
+                                 progress=section(progress, 76, 100))
         return model, {"scene": scene, "map": map_preview,
                        "inputs": {"osm": osm, "elevation": elevation.provenance}, "outputs": result}
 

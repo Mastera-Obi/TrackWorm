@@ -15,6 +15,7 @@ import zipfile
 import zlib
 from pathlib import Path
 
+from .backend.progress import checkpoint, section, update
 from .kn5 import MATERIALS, write_kn5
 
 
@@ -102,7 +103,7 @@ def _surfaces():
     return "\n\n".join(records) + "\n"
 
 
-def _map_image(track, preview):
+def _map_image(track, preview, progress=None):
     """Render the route for the launcher without an image library or downloaded assets."""
     width, height = (640, 360) if preview else (256, 256)
     bg = bytes((29, 41, 45, 255) if preview else (0, 0, 0, 0))
@@ -124,7 +125,9 @@ def _map_image(track, preview):
     route = bytes((210, 232, 225, 255) if preview else (255, 255, 255, 255))
     last = screen(track.centerline[0])
     dot(*last, 2, route)
-    for point in track.centerline[1:]:
+    for index, point in enumerate(track.centerline[1:]):
+        if index % 256 == 0:
+            checkpoint(progress)
         new = screen(point)
         dx, dy = new[0]-last[0], new[1]-last[1]
         steps = max(abs(dx), abs(dy))
@@ -141,7 +144,7 @@ def _map_image(track, preview):
             block(b"IDAT", zlib.compress(image, 7)) + block(b"IEND", b""))
 
 
-def _ui_information(track):
+def _ui_information(track, progress=None):
     ui = {"name": track.name, "description": "Procedurally generated practice route.",
           "tags": ["circuit" if track.closed else "point-to-point", "practice"],
           "length": str(round(track.length)), "width": f"{track.width:g}", "pitboxes": "1"}
@@ -149,7 +152,7 @@ def _ui_information(track):
         ui["run"] = "point-to-point"
     return {
         "ui_track.json": json.dumps(ui, ensure_ascii=False, indent=2) + "\n",
-        "outline.png": _map_image(track, False), "preview.png": _map_image(track, True),
+        "outline.png": _map_image(track, False, progress), "preview.png": _map_image(track, True, progress),
     }
 
 
@@ -158,13 +161,25 @@ def _models_ini(*files):
                      for i, file in enumerate(files))
 
 
-def export_ac(track, destination, track_id=None, *, layouts=None):
+def _copy_into_archive(source, destination, progress):
+    if progress is None:
+        shutil.copyfileobj(source, destination)
+        return
+    total = source.seek(0, os.SEEK_END)
+    source.seek(0)
+    for chunk in iter(lambda: source.read(1024 * 1024), b""):
+        destination.write(chunk)
+        update(progress, 100 * source.tell() / total, "正在压缩 AC 赛道包")
+
+
+def export_ac(track, destination, track_id=None, *, layouts=None, progress=None):
     """Build an installable practice ZIP. Layouts may share one scene with separate markers."""
     content_id = _track_id(track.name, track_id)
     root = f"content/tracks/{content_id}/"
     scene_name = f"{content_id}.kn5"
     entries = {}
     layout_markers = {}
+    update(progress, 0, "正在准备 AC 场景布局")
     if layouts:
         if set(layouts) != {"outbound", "return"}:
             raise ValueError("Round-trip export needs outbound and return layouts")
@@ -174,21 +189,22 @@ def export_ac(track, destination, track_id=None, *, layouts=None):
             layout_markers[marker_file] = _markers(layout)
             entries[f"models_{key}.ini"] = _models_ini(scene_name, marker_file)
             entries[f"{key}/data/surfaces.ini"] = _surfaces()
-            info = _ui_information(layout)
+            info = _ui_information(layout, progress)
             entries[f"{key}/map.png"] = info["outline.png"]
             entries.update({f"ui/{key}/{name}": data for name, data in info.items()})
     else:
         markers = _markers(track)
         entries = {"models.ini": _models_ini(scene_name), "data/surfaces.ini": _surfaces(),
-                   **{f"ui/{name}": data for name, data in _ui_information(track).items()}}
+                   **{f"ui/{name}": data for name, data in _ui_information(track, progress).items()}}
     with _staged_path(destination, ".zip") as stage:
         with tempfile.SpooledTemporaryFile(max_size=8*1024*1024) as model:
-            stats = write_kn5(track, markers, model)
+            stats = write_kn5(track, markers, model, progress=section(progress, 7, 88))
             model.seek(0)
             with zipfile.ZipFile(stage, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=5) as package:
                 with package.open(root + scene_name, "w", force_zip64=True) as entry:
-                    shutil.copyfileobj(model, entry)
+                    _copy_into_archive(model, entry, section(progress, 88, 97))
                 for name, transforms in layout_markers.items():
+                    checkpoint(progress)
                     model.seek(0)
                     model.truncate()
                     write_kn5(track, transforms, model, geometry=False)
@@ -198,33 +214,46 @@ def export_ac(track, destination, track_id=None, *, layouts=None):
                 for name, data in entries.items():
                     info = zipfile.ZipInfo(root + name)
                     package.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=5)
+        checkpoint(progress)
     if layout_markers:
         stats["markers"] = sum(map(len, layout_markers.values()))
         stats["layouts"] = list(layouts)
+    update(progress, 100, "AC 赛道包已写出")
     return {"path": str(Path(destination).resolve()), "track_id": content_id, **stats}
 
 
-def export_obj(track, destination):
+def export_obj(track, destination, *, progress=None):
     """Write one OBJ with named meshes, normals, UVs and per-vertex RGB color."""
     offset, triangles = 1, 0
     with _staged_path(destination, ".obj") as stage:
         with stage.open("w", encoding="utf-8", newline="\n") as f:
             f.write("# Track Workbench | metres | X east, Y up, Z south\n")
             for i, mesh in enumerate(track.meshes):
+                update(progress, 100 * i / len(track.meshes), f"正在写出 OBJ 网格 {i + 1}/{len(track.meshes)}")
                 if not len(mesh.triangles):
                     continue
                 name = re.sub(r"[^a-zA-Z0-9_-]", "_", mesh.name) or "mesh"
                 f.write(f"o {i:03}_{name}\n")
                 colors = " ".join(f"{byte/255:.4f}" for byte in MATERIALS[mesh.material][1])
-                for x, y, z in mesh.positions:
+                for row, (x, y, z) in enumerate(mesh.positions):
+                    if row % 2048 == 0:
+                        checkpoint(progress)
                     f.write(f"v {x:.6f} {y:.6f} {z:.6f} {colors}\n")
-                for u, v in mesh.uvs:
+                for row, (u, v) in enumerate(mesh.uvs):
+                    if row % 2048 == 0:
+                        checkpoint(progress)
                     f.write(f"vt {u:.6f} {v:.6f}\n")
-                for x, y, z in mesh.normals:
+                for row, (x, y, z) in enumerate(mesh.normals):
+                    if row % 2048 == 0:
+                        checkpoint(progress)
                     f.write(f"vn {x:.6f} {y:.6f} {z:.6f}\n")
-                for triangle in mesh.triangles:
+                for row, triangle in enumerate(mesh.triangles):
+                    if row % 4096 == 0:
+                        checkpoint(progress)
                     corners = [j + offset for j in triangle]
                     f.write("f " + " ".join(f"{j}/{j}/{j}" for j in corners) + "\n")
                 triangles += len(mesh.triangles)
                 offset += len(mesh.positions)
+            checkpoint(progress)
+    update(progress, 100, "OBJ 模型已写出")
     return {"path": str(Path(destination).resolve()), "triangles": triangles, "vertices": offset-1}

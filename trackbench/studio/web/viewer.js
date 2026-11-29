@@ -106,9 +106,10 @@ function cameraFrame(scene, camera, width, height) {
     const aspect = width / height;
     const basis = cameraBasis(camera.yaw, camera.pitch);
     const halfAngle = Math.atan(TAN_HALF_FOV * Math.min(1, aspect));
-    const distance = (scene.radius * 1.11) / (Math.sin(halfAngle) * camera.zoom);
+    const framingRadius = camera.framingRadius ?? scene.radius;
+    const distance = (framingRadius * 1.11) / (Math.sin(halfAngle) * camera.zoom);
     const eye = camera.target.map((value, i) => value + basis.back[i] * distance);
-    const near = Math.max(scene.radius * 0.0005, distance - scene.radius * 2);
+    const near = Math.max(framingRadius * 0.0005, distance - scene.radius * 2);
     const far = distance + scene.radius * 6;
     return {...basis, eye, near, far, distance, width, height, aspect};
 }
@@ -327,7 +328,27 @@ function connectCanvas(canvas, scene) {
 
     function reset() {
         camera = {yaw: -0.72, pitch: 0.80, zoom: 1, target: scene.center.slice()};
+        delete canvas.dataset.focusPlant;
         invalidate();
+    }
+
+    function focusPlant(x, z, height, crownRadius) {
+        if (![x, z, height, crownRadius].every(Number.isFinite) || height <= 0 || crownRadius <= 0) return false;
+        const trunks = scene.batches.find(batch => batch.material === 5);
+        if (!trunks) return false;
+        let base = Infinity;
+        const threshold = Math.max(.75, height * .045);
+        for (let i = trunks.first; i < trunks.first + trunks.count; i++) {
+            const offset = scene.indices[i] * 6;
+            if (Math.abs(scene.vertices[offset] - x) > threshold || Math.abs(scene.vertices[offset + 2] - z) > threshold) continue;
+            base = Math.min(base, scene.vertices[offset + 1]);
+        }
+        if (!Number.isFinite(base)) return false;
+        camera = {yaw: -.76, pitch: .29, zoom: 1, framingRadius: Math.max(height * .72, crownRadius * 1.25, 1),
+            target: [x, base + height * .48, z]};
+        canvas.dataset.focusPlant = 'true';
+        invalidate();
+        return true;
     }
 
     function zoomBy(factor) {
@@ -414,6 +435,7 @@ function connectCanvas(canvas, scene) {
     return {
         renderer: painter.kind,
         reset,
+        focusPlant,
         dispose() {
             disposed = true;
             if (pendingFrame !== undefined) cancelAnimationFrame(pendingFrame);
@@ -433,6 +455,7 @@ export async function showPreview(canvas, url) {
     let handle;
     const session = {
         reset() { handle?.reset(); },
+        focusPlant(x,z,height,radius) { return handle?.focusPlant(x,z,height,radius) || false; },
         get renderer() { return handle?.renderer; },
         dispose() {
             abort.abort();

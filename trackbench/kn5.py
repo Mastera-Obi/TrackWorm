@@ -6,6 +6,8 @@ import random
 import struct
 from functools import lru_cache
 
+from .backend.progress import checkpoint, section, update
+
 
 # Generated surface treatments use the game's stock ksPerPixel shader.
 MATERIALS = {
@@ -18,6 +20,7 @@ MATERIALS = {
 }
 IDENTITY = (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)
 VERTEX = struct.Struct("<11f")
+TRIANGLE = struct.Struct("<3H")
 _MAX_VERTICES = 65535
 
 
@@ -76,33 +79,38 @@ def _node_header(kind, name, child_count=0):
     return struct.pack("<I", kind) + _string(name) + struct.pack("<IB", child_count, 1)
 
 
-def _chunks(mesh):
+def _chunks(mesh, progress=None):
     """Partition on triangle boundaries, preserving shared vertices within each draw call."""
     count = len(mesh.positions)
     if len(mesh.uvs) != count or len(mesh.normals) != count:
         raise ValueError(f"{mesh.name}: each vertex needs a normal and a UV")
     remap = {}
     indices = bytearray()
-    for triangle in mesh.triangles:
+    total = len(mesh.triangles)
+    for index, triangle in enumerate(mesh.triangles):
+        if progress is not None and index % 4096 == 0:
+            update(progress, 100 * index / total, f"正在写入 KN5 三角面 {index:,}/{total:,}")
         if len(triangle) != 3:
             raise ValueError(f"{mesh.name}: expected triangles")
         triangle = tuple(operator.index(i) for i in triangle)
         if any(i < 0 or i >= count for i in triangle):
             raise ValueError(f"{mesh.name}: vertex index out of bounds")
-        if len(remap) + sum(i not in remap for i in triangle) > _MAX_VERTICES:
+        if len(remap) > _MAX_VERTICES - 3 and len(remap) + sum(i not in remap for i in triangle) > _MAX_VERTICES:
             yield remap.keys(), indices
             remap, indices = {}, bytearray()
         local = [remap.setdefault(i, len(remap)) for i in triangle]
-        indices.extend(struct.pack("<3H", *local))
+        indices.extend(TRIANGLE.pack(*local))
     if indices:
         yield remap.keys(), indices
 
 
-def _mesh_record(name, mesh, vertex_ids, indices, material_id):
+def _mesh_record(name, mesh, vertex_ids, indices, material_id, progress=None):
     vertices = bytearray()
     low = [math.inf] * 3
     high = [-math.inf] * 3
-    for original in vertex_ids:
+    for index, original in enumerate(vertex_ids):
+        if index % 4096 == 0:
+            checkpoint(progress)
         p, n, uv = mesh.positions[original], mesh.normals[original], mesh.uvs[original]
         if not all(math.isfinite(value) for value in (*p, *n, *uv)):
             raise ValueError(f"{mesh.name}: non-finite vertex")
@@ -126,9 +134,10 @@ def _mesh_record(name, mesh, vertex_ids, indices, material_id):
     ))
 
 
-def write_kn5(track, markers, stream, *, geometry=True):
+def write_kn5(track, markers, stream, *, geometry=True, progress=None):
     """Write a self-contained scene and return counts from the written draw calls."""
     scene_meshes = track.meshes if geometry else ()
+    update(progress, 0, "正在生成原生 KN5")
     used = list(dict.fromkeys(m.material for m in scene_meshes if len(m.triangles)))
     if geometry and "road" not in used:
         raise ValueError("The track needs a drivable road mesh")
@@ -150,14 +159,21 @@ def write_kn5(track, markers, stream, *, geometry=True):
     for name, matrix in markers.items():
         stream.write(_node_header(1, name) + struct.pack("<16f", *matrix))
     meshes = vertices = triangles = 0
+    total = sum(len(mesh.triangles) for mesh in scene_meshes)
+    done = 0
     for mesh_index, mesh in enumerate(scene_meshes):
-        for part, (ids, indices) in enumerate(_chunks(mesh)):
+        count = len(mesh.triangles)
+        if not count:
+            continue
+        step = section(progress, 100 * done / total, 100 * (done + count) / total)
+        for part, (ids, indices) in enumerate(_chunks(mesh, step)):
             key = mesh.material
             name = f"{MATERIALS[key][0]}_{mesh_index:03}_{part:03}"
-            stream.write(_mesh_record(name, mesh, ids, indices, used.index(key)))
+            stream.write(_mesh_record(name, mesh, ids, indices, used.index(key), step))
             meshes += 1
             vertices += len(ids)
             triangles += len(indices) // 6
+        done += count
     end = stream.tell()
     stream.seek(count_offset)
     stream.write(struct.pack("<I", meshes + len(markers)))

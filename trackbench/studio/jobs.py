@@ -1,12 +1,17 @@
 """Single-worker construction jobs and their session results."""
 
 from collections import OrderedDict, deque
-from dataclasses import dataclass, field
+from copy import deepcopy
+from dataclasses import dataclass, field, replace
 from logging import getLogger
 from pathlib import Path
-from threading import Condition, Thread
+from tempfile import TemporaryDirectory
+from threading import Condition, Event, Thread
+from time import monotonic
 from typing import Callable
 from uuid import uuid4
+
+from ..backend.progress import BuildCancelled, Progress
 
 
 MAX_ACTIVE_JOBS = 5
@@ -36,15 +41,28 @@ class _Job:
     name: str
     directory: Path
     run: Callable | None
+    request: dict | None = None
+    cleanup: Callable | None = None
     status: str = "queued"
     stage: str = "等待处理"
     error: str | None = None
     result: JobResult | None = None
     files: list[dict] = field(default_factory=list)
+    progress: float = 0
+    started: float | None = None
+    finished: float | None = None
+    committing: bool = False
+    geometry: dict = field(default_factory=dict)
+    geometry_revision: int = 0
+    stop: Event = field(default_factory=Event)
 
     def snapshot(self):
+        elapsed = 0 if self.started is None else (self.finished or monotonic()) - self.started
         record = {"id": self.id, "name": self.name, "status": self.status,
-                  "stage": self.stage, "files": self.files[:]}
+                  "stage": self.stage, "files": self.files[:], "progress": self.progress,
+                  "geometry_revision": self.geometry_revision,
+                  "elapsed_s": round(elapsed, 3),
+                  "cancellable": self.status in {"queued", "running"} and not self.committing}
         if self.error is not None:
             record["error"] = self.error
         if self.result is not None:
@@ -69,8 +87,11 @@ def _file_in(directory: Path, path: Path) -> Path:
 
 class Jobs:
     def __init__(self, output: Path):
+        from .library import ProjectLibrary
+
         self.output = output.resolve()
         self.output.mkdir(parents=True, exist_ok=True)
+        self.library = ProjectLibrary(self.output)
         self._changed = Condition()
         self._jobs = OrderedDict()
         self._queue = deque()
@@ -79,7 +100,7 @@ class Jobs:
         self._worker = Thread(target=self._work, name="TrackWorkbench studio builder", daemon=True)
         self._worker.start()
 
-    def submit(self, name, runner):
+    def submit(self, name, runner, *, request=None, cleanup=None):
         with self._changed:
             if self._closed:
                 raise RequestError(503, "工作台正在关闭。")
@@ -87,11 +108,11 @@ class Jobs:
                 raise RequestError(429, "生成队列已满，请等待当前任务结束。")
             if len(self._jobs) >= MAX_JOB_HISTORY:
                 for key, job in self._jobs.items():
-                    if job.status in {"ready", "error"}:
+                    if job.status in {"ready", "error", "cancelled"}:
                         del self._jobs[key]
                         break
             identifier = uuid4().hex
-            job = _Job(identifier, name, self.output / identifier, runner)
+            job = _Job(identifier, name, self.output / identifier, runner, deepcopy(request), cleanup)
             self._jobs[identifier] = job
             self._queue.append(job)
             self._changed.notify()
@@ -105,6 +126,37 @@ class Jobs:
     def get(self, identifier):
         with self._changed:
             return self._get(identifier).snapshot()
+
+    def geometry(self, identifier):
+        with self._changed:
+            return self._get(identifier).geometry
+
+    def _show_geometry(self, job, layers):
+        with self._changed:
+            if job.stop.is_set():
+                raise BuildCancelled()
+            job.geometry = {**job.geometry, **layers}
+            job.geometry_revision += 1
+            older = [other for other in self._jobs.values() if other is not job and other.geometry]
+            for other in older[:-2]:
+                other.geometry = {}
+
+    def cancel(self, identifier):
+        with self._changed:
+            job = self._get(identifier)
+            if job.status in {"cancelled", "cancelling"}:
+                return job.snapshot()
+            if job.committing or job.status not in {"queued", "running"}:
+                raise RequestError(409, "此任务已进入提交或已经结束。")
+            job.stop.set()
+            if job.status == "queued":
+                self._queue.remove(job)
+                self._cleanup(job)
+                job.status, job.stage = "cancelled", "已取消"
+                job.finished = monotonic()
+            else:
+                job.status, job.stage = "cancelling", "正在取消"
+            return job.snapshot()
 
     def output_file(self, identifier, format_name):
         with self._changed:
@@ -127,9 +179,50 @@ class Jobs:
                 raise RequestError(404, "任务输出目录已移走。")
             return directory
 
-    def _set_stage(self, job, stage):
+    def _set_stage(self, job, value, stage):
         with self._changed:
+            if job.stop.is_set():
+                raise BuildCancelled()
             job.stage = stage
+            if value is not None:
+                job.progress = max(job.progress, min(98.9, round(value, 1)))
+
+    @staticmethod
+    def _cleanup(job):
+        cleanup, job.cleanup = job.cleanup, None
+        job.run = None
+        if cleanup is not None:
+            try:
+                cleanup()
+            except Exception:
+                _log.warning("Job %s cleanup failed", job.id, exc_info=True)
+
+    def _build_job(self, job, progress):
+        with TemporaryDirectory(prefix=".trackbench-build-", dir=self.output) as workspace:
+            directory = Path(workspace).resolve() / job.id
+            directory.mkdir()
+            progress.check()
+            result = job.run(directory, progress)
+            progress.check()
+            files, published = [], {}
+            for format_name, path in result.files.items():
+                path = _file_in(directory, path)
+                published[format_name] = job.directory / path.name
+                files.append({"format": format_name, "name": path.name, "size": path.stat().st_size,
+                              "url": f"/api/jobs/{job.id}/files/{format_name}"})
+            preview = job.directory / _file_in(directory, result.preview).name if result.preview is not None else None
+            result = replace(result, files=published, preview=preview)
+            with self._changed:
+                progress.check()
+                job.committing, job.progress, job.stage = True, 99, "正在提交完整工程"
+            with self.library.scan_lock:
+                directory.rename(job.directory)
+                try:
+                    self.library.save(job.id, job.name, job.directory, result, job.request)
+                except BaseException:
+                    job.directory.rename(directory)
+                    raise
+        return result, files
 
     def _work(self):
         while True:
@@ -140,32 +233,33 @@ class Jobs:
                 job = self._queue.popleft()
                 self._running = True
                 job.status, job.stage = "running", "正在准备数据"
+                job.started = monotonic()
+            progress = Progress(lambda value, stage: self._set_stage(job, value, stage), job.stop,
+                                geometry=lambda layers: self._show_geometry(job, layers))
+            result, files, error = None, [], None
             try:
-                job.directory.mkdir(exist_ok=False)
-                if job.directory.resolve() != job.directory:
-                    raise ValueError("任务输出目录无效。")
-                result = job.run(job.directory, lambda stage: self._set_stage(job, stage))
-                files = []
-                for format_name, path in result.files.items():
-                    path = _file_in(job.directory, path)
-                    files.append({"format": format_name, "name": path.name, "size": path.stat().st_size,
-                                  "url": f"/api/jobs/{job.id}/files/{format_name}"})
-                if result.preview is not None:
-                    _file_in(job.directory, result.preview)
-            except (OSError, ValueError) as error:
-                with self._changed:
-                    job.status, job.stage, job.error = "error", "处理失败", str(error)
+                result, files = self._build_job(job, progress)
+            except BuildCancelled:
+                pass
+            except (OSError, ValueError) as exc:
+                error = str(exc)
             except Exception:
                 _log.exception("Studio job %s failed", job.id)
-                with self._changed:
-                    job.status, job.stage, job.error = "error", "处理失败", "生成失败。请检查输入并重试。"
-            else:
-                with self._changed:
-                    job.status, job.stage = "ready", "处理完成"
-                    job.result, job.files = result, files
+                error = "生成失败。请检查输入并重试。"
             finally:
+                self._cleanup(job)
                 with self._changed:
-                    job.run = None
+                    if job.stop.is_set() and not job.committing:
+                        job.status, job.stage = "cancelled", "已取消"
+                        if job.geometry:
+                            job.geometry = {}
+                            job.geometry_revision += 1
+                    elif result is not None:
+                        job.status, job.stage, job.progress = "ready", "处理完成", 100
+                        job.result, job.files = result, files
+                    else:
+                        job.status, job.stage, job.error = "error", "处理失败", error
+                    job.finished = monotonic()
                     self._running = False
 
     def close(self):
@@ -174,7 +268,7 @@ class Jobs:
             self._closed = True
             for job in self._queue:
                 job.status, job.stage, job.error = "error", "已取消", "工作台已关闭。"
-                job.run = None
+                self._cleanup(job)
             self._queue.clear()
             self._changed.notify_all()
         self._worker.join()

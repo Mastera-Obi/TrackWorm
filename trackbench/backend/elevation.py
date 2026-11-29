@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from array import array
 from collections.abc import Callable, Iterable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import suppress
 from dataclasses import dataclass, field
 from hashlib import sha256
@@ -19,6 +19,7 @@ from urllib.request import Request, urlopen
 import zlib
 
 from ..route import load_height_tiles
+from .progress import checkpoint, network_wait, update
 
 
 DEFAULT_ENDPOINT = "https://elevation-tiles-prod.s3.amazonaws.com/terrarium/{z}/{x}/{y}.png"
@@ -237,7 +238,8 @@ def _endpoint_host(endpoint: str) -> str:
     raise ElevationError("高程瓦片地址须为带有 {z}、{x}、{y} 的 HTTP/HTTPS 模板")
 
 
-def _load_cached_tile(cache_dir: Path, endpoint: str, key: TileKey) -> tuple[array, str]:
+def _load_cached_tile(cache_dir: Path, endpoint: str, key: TileKey, progress=None) -> tuple[array, str]:
+    checkpoint(progress)
     zoom, x, y = key
     path = cache_dir / str(zoom) / str(x) / f"{y}.png"
     try:
@@ -252,8 +254,12 @@ def _load_cached_tile(cache_dir: Path, endpoint: str, key: TileKey) -> tuple[arr
             endpoint.format(z=zoom, x=x, y=y),
             headers={"User-Agent": "TrackWorkbench/0.1 (Terrarium DEM)", "Accept": "image/png"},
         )
-        with urlopen(request, timeout=12) as response:
-            png = response.read(MAX_PNG_BYTES + 1)
+
+        def download():
+            with urlopen(request, timeout=12) as response:
+                return response.read(MAX_PNG_BYTES + 1)
+
+        png = network_wait(download, progress)
         tile = _decode_tile(png)
     except (OSError, HTTPException, ValueError) as error:
         detail = str(error) if isinstance(error, ElevationError) else type(error).__name__
@@ -261,10 +267,12 @@ def _load_cached_tile(cache_dir: Path, endpoint: str, key: TileKey) -> tuple[arr
 
     temporary_path = None
     try:
+        checkpoint(progress)
         path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as file:
             temporary_path = Path(file.name)
             file.write(png)
+        checkpoint(progress)
         temporary_path.replace(path)
     except OSError as error:
         raise ElevationError(f"无法缓存高程瓦片 {zoom}/{x}/{y}") from error
@@ -275,6 +283,68 @@ def _load_cached_tile(cache_dir: Path, endpoint: str, key: TileKey) -> tuple[arr
     return tile, sha256(png).hexdigest()
 
 
+def _mapzen_repairs(tiles, zoom, progress=None):
+    """Fill narrow DEM spikes only with nearby, opposing evidence on two axes."""
+    if zoom < 13:
+        return {}, 0
+    world = (2 ** zoom) * SIDE
+
+    def pixel(col, row):
+        col %= world
+        values = tiles.get((zoom, col // SIDE, row // SIDE))
+        return None if values is None else values[(row % SIDE) * SIDE + col % SIDE]
+
+    def support(col, row, dx, dy, threshold):
+        for offset in range(1, 7):
+            height = pixel(col + offset * dx, row + offset * dy)
+            if height is not None and math.isfinite(height) and height >= threshold:
+                return offset, height
+        return None
+
+    def estimate(col, row, height, jump):
+        threshold = max(-450, height + jump)
+        choices = []
+        for dx, dy in ((1, 0), (0, 1), (1, 1), (1, -1)):
+            left = support(col, row, -dx, -dy, threshold)
+            right = support(col, row, dx, dy, threshold)
+            if left is None or right is None or abs(left[1] - right[1]) > 85:
+                continue
+            span = left[0] + right[0]
+            choices.append((span, (right[0] * left[1] + left[0] * right[1]) / span))
+        for _, value in sorted(choices):
+            if sum(abs(value - other) <= 70 for _, other in choices) >= 2:
+                return value
+        return None
+
+    repaired = {}
+    for (_, x, y), values in tiles.items():
+        checkpoint(progress)
+        if not any(height > 0 for height in values):
+            continue
+        for index, height in enumerate(values):
+            if index % 4096 == 0:
+                checkpoint(progress)
+            if not height < -80:
+                continue
+            col, row = x * SIDE + index % SIDE, y * SIDE + index // SIDE
+            estimated = estimate(col, row, height, 180)
+            if estimated is not None:
+                repaired[col, row] = estimated
+    count = len(repaired)
+    fringe = {((col + dx) % world, row + dy)
+              for col, row in repaired for dx in range(-2, 3) for dy in range(-2, 3)}
+    for index, (col, row) in enumerate(fringe - repaired.keys()):
+        if index % 256 == 0:
+            checkpoint(progress)
+        height = pixel(col, row)
+        if height is None or not math.isfinite(height):
+            continue
+        estimated = estimate(col, row, height, 95)
+        if estimated is not None:
+            repaired[col, row] = estimated
+    return repaired, count
+
+
 def fetch_elevation(
     bounds: Bounds,
     cache_dir: str | Path,
@@ -282,6 +352,7 @@ def fetch_elevation(
     max_tiles: int = 24,
     max_zoom: int = 15,
     endpoint: str | None = None,
+    progress=None,
 ) -> ElevationSource:
     """Fetch a bounded DEM for (south, west, north, east) in WGS84.
 
@@ -299,13 +370,20 @@ def fetch_elevation(
     tile_dir = Path(cache_dir) / "terrarium" / namespace
 
     def load(key: TileKey) -> tuple[array, str]:
-        return _load_cached_tile(tile_dir, endpoint, key)
+        return _load_cached_tile(tile_dir, endpoint, key, progress)
 
+    update(progress, 0, f"正在读取 DEM 高程瓦片 0/{len(keys)}")
     with ThreadPoolExecutor(max_workers=min(4, len(keys))) as pool:
-        loaded = list(pool.map(load, keys))
+        futures = {pool.submit(load, key): index for index, key in enumerate(keys)}
+        loaded = [None] * len(keys)
+        for done, future in enumerate(as_completed(futures), 1):
+            loaded[futures[future]] = future.result()
+            update(progress, 100 * done / len(keys), f"已读取 DEM 高程瓦片 {done}/{len(keys)}")
 
     tiles = {key: tile for key, (tile, _) in zip(keys, loaded)}
     columns = 2 ** zoom
+    is_mapzen = endpoint == DEFAULT_ENDPOINT
+    repaired, spikes = _mapzen_repairs(tiles, zoom, progress) if is_mapzen else ({}, 0)
 
     def sample(lat: float, lon: float) -> float | None:
         if abs(lat) > MAX_LATITUDE:
@@ -326,13 +404,12 @@ def fetch_elevation(
             tile = tiles.get((zoom, (col % world) // SIDE, row // SIDE))
             if tile is None:
                 return None
-            value = tile[(row % SIDE) * SIDE + col % SIDE]
+            value = repaired.get((col % world, row), tile[(row % SIDE) * SIDE + col % SIDE])
             if math.isnan(value):
                 return None
             height += weight * value
         return height
 
-    is_mapzen = endpoint == DEFAULT_ENDPOINT
     source = "Mapzen Terrain Tiles (AWS Open Data)" if is_mapzen else f"Terrarium DEM ({host})"
     provenance = {
         "format": "terrarium",
@@ -356,4 +433,12 @@ def fetch_elevation(
                 "Survey and ETOPO1 data from NOAA. See the attribution link for regional credits."
             ),
         )
+    if repaired:
+        source += " · 局部异常高程已插补"
+        provenance["elevation_repair"] = {
+            "method": "Interpolation between nearby opposing samples on two agreeing transects",
+            "spike_pixels": spikes,
+            "fringe_pixels": len(repaired) - spikes,
+            "raw_tiles_preserved": True,
+        }
     return ElevationSource(source, provenance, sample)

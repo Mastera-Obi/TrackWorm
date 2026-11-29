@@ -4,10 +4,10 @@ from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass, replace
 from functools import lru_cache
-from math import ceil, floor, hypot, isfinite, sqrt
+from math import ceil, floor, hypot, isfinite, nextafter, sqrt
 import re
 
-from shapely import constrained_delaunay_triangles
+from shapely import constrained_delaunay_triangles, dwithin
 from shapely.geometry import LineString, Point, box
 from shapely.ops import unary_union
 from shapely.prepared import prep
@@ -16,6 +16,7 @@ from shapely.strtree import STRtree
 from ..geometry import Mesh, TrackModel
 from .geography import Bounds
 from .osm import MOTOR_CLASSES, ROAD_CLASSES
+from .progress import checkpoint, section as progress_section, update
 from .scenery import GroundTriangles, build_guardrails, plant_trees
 
 
@@ -106,15 +107,19 @@ def as_line(coords):
     return LineString(coords) if len(coords) >= 2 else LineString()
 
 
-def network_sections(network, frame, extent, options, road_scope):
+def network_sections(network, frame, extent, options, road_scope, progress=None):
     classes = ROAD_CLASSES if road_scope == "all" else MOTOR_CLASSES
-    for way in network.ways:
+    for index, way in enumerate(network.ways):
+        if progress is not None and index % 64 == 0:
+            update(progress, index / len(network.ways) * 100, f"正在裁剪道路 {index:,}/{len(network.ways):,}")
         kind = way.tags.get("highway")
         if kind not in classes:
             continue
         run = []
         groups = []
-        for node_id in way.nodes:
+        for i, node_id in enumerate(way.nodes):
+            if i and i % 1024 == 0:
+                checkpoint(progress)
             point = network.nodes.get(node_id)
             if point is None:
                 if len(run) >= 2:
@@ -130,15 +135,18 @@ def network_sections(network, frame, extent, options, road_scope):
                                   layer_of(way.tags), kind in MOTOR_CLASSES)
 
 
-def route_sections(network, routes, frame, extent, options):
+def route_sections(network, routes, frame, extent, options, progress=None):
     way_tags = {way.id: way.tags for way in network.ways}
     for route in routes:
+        checkpoint(progress)
         sections = []
         points = [frame.to_xz(point) for point in route.points]
         if len(route.way_ids) != len(points) - 1:
             raise ValueError("路线的道路编号与点位数不匹配。")
         start = 0
         for end in range(1, len(points)):
+            if end % 512 == 0:
+                checkpoint(progress)
             current = route.way_ids[start]
             if end < len(route.way_ids) and route.way_ids[end] == current:
                 continue
@@ -189,13 +197,14 @@ def section_stations(section, step):
     return points, chainage(points)
 
 
-def route_profiles(routes, elevation, settings):
+def route_profiles(routes, elevation, settings, progress=None):
     """Smooth an entire path before slicing the slope back onto the OSM ways."""
     profiles = {}
     for sections in routes:
         items = []
         stations, heights = [], []
         for section in sections:
+            checkpoint(progress)
             points, distances = section_stations(section, settings.road_step)
             shift = stations[-1] if stations else 0
             if not stations:
@@ -236,11 +245,12 @@ def drive_path(sections, fitted, step):
 
 
 class RoadHeights:
-    def __init__(self, sections, elevation, settings, fitted):
+    def __init__(self, sections, elevation, settings, fitted, progress=None):
         self.sections = tuple(sections)
         self.tree = STRtree([r.line for r in self.sections])
         self.curves = []
         for section in self.sections:
+            checkpoint(progress)
             if id(section) in fitted:
                 self.curves.append(fitted[id(section)])
                 continue
@@ -251,7 +261,7 @@ class RoadHeights:
                           for height, d in zip(values, distances)]
             self.curves.append((distances, values))
 
-    def nearest(self, point):
+    def nearest(self, point, *, distance=True):
         index = self.tree.nearest(point)
         if index is None:
             return None
@@ -263,10 +273,10 @@ class RoadHeights:
         left = right - 1
         ratio = (station - distances[left]) / max(1e-9, distances[right] - distances[left])
         height = values[left] + max(0, min(1, ratio)) * (values[right] - values[left])
-        return section, height, section.line.distance(point)
+        return section, height, section.line.distance(point) if distance else None
 
 
-def material_mesh(shapes, height, name, material):
+def material_mesh(shapes, height, name, material, progress=None):
     positions = []
     faces = []
     vertices = {}
@@ -274,15 +284,19 @@ def material_mesh(shapes, height, name, material):
 
     def at(x, z):
         point = (round(x, 7), round(z, 7))
-        if point not in vertices:
-            vertices[point] = len(positions)
+        index = vertices.get(point)
+        if index is None:
+            index = vertices[point] = len(positions)
             positions.append((point[0], height(*point), point[1]))
             normals.append([0.0, 0.0, 0.0])
-        return vertices[point]
+        return index
 
     for shape in shapes:
         for polygon in polygon_parts(shape):
-            for triangle in constrained_delaunay_triangles(polygon).geoms:
+            checkpoint(progress)
+            for index, triangle in enumerate(constrained_delaunay_triangles(polygon).geoms):
+                if index % 256 == 0:
+                    checkpoint(progress)
                 a, b, c = tuple(triangle.exterior.coords)[:3]
                 signed = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
                 if abs(signed) < 1e-8:
@@ -301,8 +315,12 @@ def material_mesh(shapes, height, name, material):
                         normals[index][axis] += value
     if not faces:
         return None
-    unit = [tuple(axis / max(1e-9, sqrt(sum(value * value for value in vector))) for axis in vector)
-            for vector in normals]
+    unit = []
+    for index, vector in enumerate(normals):
+        if index % 1024 == 0:
+            checkpoint(progress)
+        size = max(1e-9, sqrt(sum(value * value for value in vector)))
+        unit.append(tuple(axis / size for axis in vector))
     return Mesh(name, material, tuple(positions), tuple(faces), tuple(unit),
                 tuple((x * .25, z * .25) for x, _, z in positions))
 
@@ -314,35 +332,55 @@ class SceneGrid:
         step = max(target_step, sqrt(width * height / MAX_CELLS), max(width, height) / 480)
         self.nx, self.nz = max(1, ceil(width / step)), max(1, ceil(height / step))
         self.dx, self.dz = width / self.nx, height / self.nz
+        self._cells = {}
 
-    def cells(self, bounds=None):
+    def _window(self, bounds):
         left, top, right, bottom = 0, 0, self.nx, self.nz
         if bounds:
             x0, z0, x1, z1 = bounds
             left, right = max(0, floor((x0 - self.west) / self.dx)), min(self.nx, ceil((x1 - self.west) / self.dx))
             top, bottom = max(0, floor((z0 - self.north) / self.dz)), min(self.nz, ceil((z1 - self.north) / self.dz))
+        return left, top, right, bottom
+
+    def cell_count(self, bounds=None):
+        left, top, right, bottom = self._window(bounds)
+        return max(0, right - left) * max(0, bottom - top)
+
+    def cells(self, bounds=None):
+        left, top, right, bottom = self._window(bounds)
         for j in range(top, bottom):
             z0, z1 = self.north + self.dz * j, self.north + self.dz * (j + 1)
             for i in range(left, right):
-                x0, x1 = self.west + self.dx * i, self.west + self.dx * (i + 1)
-                yield box(x0, z0, x1, z1)
+                key = i, j
+                cell = self._cells.get(key)
+                if cell is None:
+                    x0, x1 = self.west + self.dx * i, self.west + self.dx * (i + 1)
+                    cell = self._cells[key] = box(x0, z0, x1, z1)
+                yield cell
 
 
-def road_cells(grid, shape):
+def road_cells(grid, shape, progress=None):
     prepared = prep(shape)
-    for cell in grid.cells(shape.bounds):
+    bounds = shape.bounds
+    total = grid.cell_count(bounds)
+    for index, cell in enumerate(grid.cells(bounds)):
+        if progress is not None and index % 32 == 0:
+            update(progress, index / total * 100, f"正在生成道路网格 {index:,}/{total:,}")
         if prepared.intersects(cell):
             yield cell.intersection(shape)
 
 
-def terrain_cells(grid, hole):
+def terrain_cells(grid, hole, progress=None):
     prepared = prep(hole)
-    for cell in grid.cells():
+    total = grid.cell_count()
+    for index, cell in enumerate(grid.cells()):
+        if progress is not None and index % 32 == 0:
+            update(progress, index / total * 100, f"正在生成地形网格 {index:,}/{total:,}")
         yield cell.difference(hole) if prepared.intersects(cell) else cell
 
 
 def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="area",
-                roads=True, terrain=True, road_scope="motor", settings=None, name="OSM Road Scene"):
+                roads=True, terrain=True, road_scope="motor", settings=None, name="OSM Road Scene", progress=None):
     if mode not in ("route", "roundtrip", "area", "terrain"):
         raise ValueError("未知建模模式。")
     if roads and network is None:
@@ -355,31 +393,33 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
         raise ValueError("路网类型须为 motor 或 all。")
     settings = settings or SceneSettings()
     frame = bounds.frame()
+    east_scale, north_scale = frame.east_scale, frame.north_scale
     extent = box(
-        (bounds.west - frame.lon) * frame.east_scale,
-        (frame.lat - bounds.north) * frame.north_scale,
-        (bounds.east - frame.lon) * frame.east_scale,
-        (frame.lat - bounds.south) * frame.north_scale,
+        (bounds.west - frame.lon) * east_scale,
+        (frame.lat - bounds.north) * north_scale,
+        (bounds.east - frame.lon) * east_scale,
+        (frame.lat - bounds.south) * north_scale,
     )
 
     @lru_cache(maxsize=300000)
     def surface(x, z):
-        p = frame.to_wgs84(x, z)
-        altitude = elevation.height(min(bounds.north, max(bounds.south, p.lat)),
-                                    min(bounds.east, max(bounds.west, p.lon)))
+        lat, lon = frame.lat - z / north_scale, frame.lon + x / east_scale
+        altitude = elevation.height(min(bounds.north, max(bounds.south, lat)),
+                                    min(bounds.east, max(bounds.west, lon)))
         if altitude is None or not isfinite(altitude):
-            raise ValueError(f"选择范围存在高程缺口（{p.lat:.5f}, {p.lon:.5f}）。请补齐 DEM 后继续。")
+            raise ValueError(f"选择范围存在高程缺口（{lat:.5f}, {lon:.5f}）。请补齐 DEM 后继续。")
         return altitude
 
     layers = defaultdict(list)
     fitted = {}
     if roads:
+        update(progress, 0, "正在整理道路与高程剖面")
         if routes:
-            paths = tuple(route_sections(network, routes, frame, extent, settings))
-            fitted = route_profiles(paths, surface, settings)
+            paths = tuple(route_sections(network, routes, frame, extent, settings, progress))
+            fitted = route_profiles(paths, surface, settings, progress)
             sections = (section for path in paths for section in path)
         else:
-            sections = network_sections(network, frame, extent, settings, road_scope)
+            sections = network_sections(network, frame, extent, settings, road_scope, progress_section(progress, 0, 16))
         for road in sections:
             layers[road.layer].append(road)
         if not layers:
@@ -387,41 +427,50 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
 
     meshes, masks, profiles = [], {}, {}
     grid = SceneGrid(extent, settings.terrain_step)
-    for layer, sections in sorted(layers.items()):
-        polygons = [section.line.buffer(section.width / 2, quad_segs=4) for section in sections]
+    road_end = 59 if terrain else 84
+    for i, (layer, sections) in enumerate(sorted(layers.items())):
+        start, end = (16 + n / len(layers) * (road_end - 16) for n in (i, i + 1))
+        step = progress_section(progress, start, end)
+        update(step, 0, "正在生成道路轮廓")
+        polygons = []
+        for road in sections:
+            checkpoint(step)
+            polygons.append(road.line.buffer(road.width / 2, quad_segs=4))
         mask = masks[layer] = unary_union(polygons).intersection(extent).segmentize(settings.road_step)
-        curves = profiles[layer] = RoadHeights(sections, surface, settings, fitted)
+        curves = profiles[layer] = RoadHeights(sections, surface, settings, fitted, step)
 
         def road_y(x, z, sampler=curves):
-            return sampler.nearest(Point(x, z))[1]
+            return sampler.nearest(Point(x, z), distance=False)[1]
 
-        mesh = material_mesh(road_cells(grid, mask), road_y, f"1ROAD_L{layer}", "road")
+        mesh = material_mesh(road_cells(grid, mask, step), road_y, f"1ROAD_L{layer}", "road", step)
         if mesh is not None:
             meshes.append(mesh)
 
     ground = None
     if terrain:
+        terrain_progress = progress_section(progress, road_end if roads else 0, 84)
         hole = masks.get(0, box(0, 0, 0, 0).buffer(0))
         ground_curves = profiles.get(0)
+        seam_distance = nextafter(1e-6, 0)
 
         def terrain_y(x, z):
             base = surface(x, z)
             if ground_curves is None:
                 return base
             point = Point(x, z)
-            nearest = ground_curves.nearest(point)
-            road, height, distance = nearest
-            if hole.distance(point) < 1e-6:
-                return height
+            if dwithin(hole, point, seam_distance):
+                return ground_curves.nearest(point, distance=False)[1]
             if settings.side_blend <= 0:
                 return base
+            nearest = ground_curves.nearest(point)
+            road, height, distance = nearest
             offset = max(0, distance - road.width / 2)
             mix = min(1., offset / settings.side_blend)
             mix = mix * mix * (3 - 2 * mix)
             return height + (base - height) * mix
 
-        ground = material_mesh(terrain_cells(grid, hole),
-                               terrain_y, "1GRASS_TERRAIN", "terrain")
+        ground = material_mesh(terrain_cells(grid, hole, terrain_progress),
+                               terrain_y, "1GRASS_TERRAIN", "terrain", terrain_progress)
         if ground is not None:
             meshes.append(ground)
     if not meshes:
@@ -433,13 +482,17 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
     datum = min(point[1] for mesh in meshes for point in mesh.positions)
     tree_count, rail_length = 0, 0.0
     if settings.vegetation:
-        tree_surface = GroundTriangles(ground, max(grid.dx, grid.dz)).height if ground else surface
-        extras, tree_count = plant_trees(extent, masks, tree_surface, repr(bounds.as_tuple()))
+        step = progress_section(progress, 84, 90)
+        update(step, 0, "正在准备植被落点")
+        tree_surface = GroundTriangles(ground, max(grid.dx, grid.dz), step).height if ground else surface
+        extras, tree_count = plant_trees(extent, masks, tree_surface, repr(bounds.as_tuple()), step)
         meshes.extend(extras)
     if settings.guardrails and roads:
-        barriers, rail_length = build_guardrails(extent, layers, masks, profiles)
+        step = progress_section(progress, 90 if settings.vegetation else 84, 96)
+        barriers, rail_length = build_guardrails(extent, layers, masks, profiles, step)
         if barriers is not None:
             meshes.append(barriers)
+    update(progress, 96, "正在整理网格与赛道布局")
     layouts = {}
     driving = [section for group in layers.values() for section in group if section.motor]
     if driving:
@@ -458,7 +511,7 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
                     layouts[key] = {"centerline": [(x, y - datum, z) for x, y, z in positions],
                                     "distances": metres, "width": path[0].width}
         else:
-            positions = [(x, profiles[chosen_layer].nearest(Point(x, z))[1], z)
+            positions = [(x, profiles[chosen_layer].nearest(Point(x, z), distance=False)[1], z)
                          for x, z in section.line.segmentize(settings.road_step).coords]
             center = tuple(positions)
             distances = tuple(chainage([(x, z) for x, _, z in center]))
@@ -484,4 +537,5 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
         "coverage": ("Visible road surfaces follow OSM geometry. Bridge and tunnel height offsets use "
                      "OSM layer tags and an approximate vertical transition."),
     }
+    update(progress, 100, "场景建模完成")
     return model, details

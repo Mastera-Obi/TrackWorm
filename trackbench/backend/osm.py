@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from email.utils import parsedate_to_datetime
 import hashlib
 import heapq
 from io import BytesIO
@@ -24,10 +25,14 @@ import xml.etree.ElementTree as ET
 
 from .. import VERSION
 from ..route import GeoPoint, METRES_PER_DEGREE, distance, longitude_delta
+from .progress import checkpoint, network_wait, update
 
 
 OSM_ATTRIBUTION = "© OpenStreetMap contributors (ODbL) https://www.openstreetmap.org/copyright"
 DEFAULT_OVERPASS = "https://overpass-api.de/api/interpreter"
+MIRROR_OVERPASS = "https://maps.mail.ru/osm/tools/overpass/api/interpreter"
+ASIA_OVERPASS = "https://ovp.dresel.systems/api-as/interpreter"
+_PUBLIC_OVERPASS = {DEFAULT_OVERPASS, ASIA_OVERPASS, MIRROR_OVERPASS}
 USER_AGENT = f"TrackWorkbench/{VERSION} (local OpenStreetMap tools)"
 MAX_OFFLINE_BYTES = 192 * 1024 * 1024
 MAX_OVERPASS_BYTES = 48 * 1024 * 1024
@@ -79,6 +84,7 @@ class RoadNetwork:
     source: str
     places: tuple[Place, ...] = ()
     restrictions: tuple[_Restriction, ...] = ()
+    provenance: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -87,6 +93,7 @@ class RoutePath:
     points: tuple[GeoPoint, ...]
     way_ids: tuple[str, ...]
     length_m: float
+    provenance: dict | None = None
 
 
 def _identifier(value) -> str:
@@ -152,7 +159,7 @@ def _restriction(tags: dict[str, str], members) -> _Restriction | None:
     return None
 
 
-def _finish_network(nodes, ways, node_tags, relations, source) -> RoadNetwork:
+def _finish_network(nodes, ways, node_tags, relations, source, allow_empty=False) -> RoadNetwork:
     places = [
         Place(label, nodes[identifier], source)
         for identifier, attrs in node_tags.items() if identifier in nodes
@@ -165,12 +172,12 @@ def _finish_network(nodes, ways, node_tags, relations, source) -> RoadNetwork:
         known = [nodes[identifier] for identifier in way.nodes if identifier in nodes]
         if known:
             places.extend(Place(label, known[len(known) // 2], source) for label in labels)
-    if not ways:
+    if not ways and not allow_empty:
         raise ValueError("该 OSM 数据没有可建模的道路，请扩大所选区域或导入包含道路的文件。")
     return RoadNetwork(nodes, tuple(ways), source, tuple(places), tuple(relations))
 
 
-def _parse_overpass(raw: bytes, source: str) -> RoadNetwork:
+def _parse_overpass(raw: bytes, source: str, *, allow_empty=False, progress=None) -> RoadNetwork:
     data = json.loads(raw)
     if not isinstance(data, dict) or not isinstance(data.get("elements"), list):
         raise ValueError("需要带 elements 清单的 Overpass JSON。")
@@ -178,7 +185,9 @@ def _parse_overpass(raw: bytes, source: str) -> RoadNetwork:
         raise ValueError("Overpass 返回了不完整的结果，请缩小区域或使用离线数据。")
     nodes, nodes_from_geometry, node_tags = {}, {}, {}
     ways, relations = [], []
-    for item in data["elements"]:
+    for index, item in enumerate(data["elements"]):
+        if index % 1024 == 0:
+            checkpoint(progress)
         if not isinstance(item, dict):
             raise ValueError("OSM 元素必须是对象。")
         kind, tags = item.get("type"), _tags(item.get("tags"))
@@ -210,7 +219,7 @@ def _parse_overpass(raw: bytes, source: str) -> RoadNetwork:
                     relations.append(restriction)
     for identifier, point in nodes_from_geometry.items():
         nodes.setdefault(identifier, point)
-    return _finish_network(nodes, ways, node_tags, relations, source)
+    return _finish_network(nodes, ways, node_tags, relations, source, allow_empty)
 
 
 def _xml_name(element: ET.Element) -> str:
@@ -264,8 +273,19 @@ def _parse_osm(raw: bytes, source: str) -> RoadNetwork:
     return _finish_network(nodes, ways, node_tags, relations, source)
 
 
-def _read_limited(stream, limit: int, message: str) -> bytes:
-    data = stream.read(limit + 1)
+def _read_limited(stream, limit: int, message: str, progress=None) -> bytes:
+    if progress is None:
+        data = stream.read(limit + 1)
+    else:
+        data = bytearray()
+        read = getattr(stream, "read1", stream.read)
+        while len(data) <= limit:
+            checkpoint(progress)
+            chunk = read(min(1024 * 1024, limit + 1 - len(data)))
+            if not chunk:
+                break
+            data.extend(chunk)
+        data = bytes(data)
     if len(data) > limit:
         raise ValueError(message)
     return data
@@ -308,10 +328,10 @@ def _cache_file(cache_dir: str | Path, purpose: str, identity: str) -> Path:
     return Path(cache_dir) / "osm" / purpose / f"{digest}.json"
 
 
-def _load_cache(path: Path, limit: int, parser):
+def _load_cache(path: Path, limit: int, parser, progress=None):
     try:
         with path.open("rb") as stream:
-            data = _read_limited(stream, limit, "缓存数据超过大小限制。")
+            data = _read_limited(stream, limit, "缓存数据超过大小限制。", progress)
         return parser(data)
     except (ValueError, FileNotFoundError):
         return None
@@ -333,18 +353,68 @@ def _put_cache(path: Path, data: bytes) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def _download(url, label, limit, timeout, data=None) -> bytes:
+class ProviderFailure(ValueError):
+    def __init__(self, message, status=None, retry_after=None):
+        super().__init__(message)
+        self.status = status
+        self.retry_after = retry_after
+
+    @property
+    def transient(self):
+        return self.status is None or self.status in {408, 500, 502, 503, 504}
+
+
+def _retry_after(value):
+    if not value:
+        return None
+    try:
+        if value.isascii() and value.isdigit():
+            return min(float(value), 86400)
+        return min(86400, max(0, parsedate_to_datetime(value).timestamp() - time.time()))
+    except (ValueError, OverflowError, TypeError):
+        return None
+
+
+def _download(url, label, limit, timeout, data=None, progress=None) -> bytes:
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
     if data is not None:
         headers["Content-Type"] = "application/x-www-form-urlencoded"
     request = Request(url, data=data, headers=headers)
     try:
         with urlopen(request, timeout=timeout) as reply:
-            return _read_limited(reply, limit, f"{label}返回的数据量超过限制，请缩小查询范围。")
+            return _read_limited(reply, limit, f"{label}返回的数据量超过限制，请缩小查询范围。", progress)
     except HTTPError as error:
-        raise ValueError(f"{label}暂无法返回结果（HTTP {error.code}）。可使用本地 OSM 路网。") from error
+        retry = _retry_after(error.headers.get("Retry-After")) if error.headers is not None else None
+        raise ProviderFailure(f"{label}暂无法返回结果（HTTP {error.code}）。",
+                              status=error.code, retry_after=retry) from error
     except (URLError, TimeoutError, OSError) as error:
-        raise ValueError(f"连接{label}失败。请检查服务设置或使用本地 OSM 路网。") from error
+        raise ProviderFailure(f"连接{label}失败。") from error
+
+
+def provider_download(url, label, limit, timeout, cache_dir, *, data=None, progress=None):
+    """Use a bounded request, sharing the provider's Retry-After cooldown with other jobs."""
+    host = urlsplit(url).hostname
+    cooldown = _cache_file(cache_dir, "cooldowns", host)
+    blocked = _load_cache(cooldown, 128, lambda raw: float(raw))
+    if blocked is not None and blocked > time.time():
+        seconds = math.ceil(blocked - time.time())
+        raise ProviderFailure(f"{label}正在限流。请在 {seconds} 秒后重试。", 429, seconds)
+    if host in {*(urlsplit(url).hostname for url in _PUBLIC_OVERPASS),
+                "routing.openstreetmap.de", "router.project-osrm.org"}:
+        _reserve_search(cooldown, host, progress)
+
+    def transport():
+        return _download(url, label, limit, timeout, data, progress)
+
+    try:
+        return network_wait(transport, progress)
+    except ProviderFailure as error:
+        if error.status == 429:
+            delay = error.retry_after if error.retry_after is not None else 30
+            _put_cache(cooldown, str(time.time() + delay).encode("ascii"))
+            raise ProviderFailure(f"{label}正在限流（HTTP 429）。请在 {math.ceil(delay)} 秒后重试。",
+                                  429, delay) from error
+        raise
 
 
 def _bbox(values) -> tuple[float, float, float, float]:
@@ -359,46 +429,197 @@ def _bbox(values) -> tuple[float, float, float, float]:
     return south, west, north, east
 
 
-def _public_size_limit(bounds) -> None:
+def _bounds_size(bounds):
     south, west, north, east = bounds
     latitude = math.radians((south + north) / 2)
     width = (east - west) * METRES_PER_DEGREE * math.cos(latitude)
     height = (north - south) * METRES_PER_DEGREE
+    return width, height
+
+
+def _public_boxes(bounds):
+    width, height = _bounds_size(bounds)
     if max(width, height) > 35_000 or width * height > 160_000_000:
         raise ValueError("公共 Overpass 单次查询仅用于小范围。请缩小选框，或导入本地 OSM 路网。")
+    if max(width, height) <= 12_000 and width * height <= 35_000_000:
+        return (bounds,)
+    south, west, north, east = bounds
+    subdivisions = min(4, max(2, math.ceil(width * height / 40_000_000),
+                              math.ceil(max(width, height) / 12_000)))
+    rows, cols = ((1, subdivisions) if width > 2 * height else
+                  (subdivisions, 1) if height > 2 * width else (2, 2))
+    lats = [south + (north - south) * index / rows for index in range(rows)] + [north]
+    lons = [west + (east - west) * index / cols for index in range(cols)] + [east]
+    return tuple((a, b, c, d) for a, c in zip(lats, lats[1:]) for b, d in zip(lons, lons[1:]))
 
 
-def fetch_network(bounds, cache_dir: str | Path, endpoint: str | None = None) -> RoadNetwork:
-    """Fetch the selected OSM box once and reuse its cache for later queries."""
-    bounds = _bbox(bounds)
-    url = _endpoint(endpoint or DEFAULT_OVERPASS)
-    if urlsplit(url).hostname == urlsplit(DEFAULT_OVERPASS).hostname:
-        _public_size_limit(bounds)
+def _overpass_query(bounds, timeout):
     box = ",".join(f"{value:.7f}" for value in bounds)
     highway = "|".join(sorted(ROAD_CLASSES))
-    query = (
-        f'[out:json][timeout:32][maxsize:67108864];way["highway"~"^({highway})$"]({box})->.roads;'
+    return (
+        f'[out:json][timeout:{timeout}][maxsize:67108864];way["highway"~"^({highway})$"]({box})->.roads;'
         f'(.roads;rel(bw.roads)["type"~"^restriction(:motorcar|:motor_vehicle)?$"];'
         f'node["name"]["place"]({box});node["name"]["amenity"]({box});'
         f'node["name"]["tourism"]({box}););out body geom;'
     )
-    cache = _cache_file(cache_dir, "roads", url + "\n" + query)
-    source = f"OpenStreetMap via Overpass · {OSM_ATTRIBUTION}"
 
-    def parse(data):
-        return _parse_overpass(data, source)
 
-    cached = _load_cache(cache, MAX_OVERPASS_BYTES, parse)
+def _provider_key(url):
+    return hashlib.sha256(url.encode("utf-8")).hexdigest()
+
+
+def _parse_road_piece(data, host, box, progress):
+    network = _parse_overpass(data, f"OpenStreetMap · Overpass ({host}) · {OSM_ATTRIBUTION}",
+                              allow_empty=True, progress=progress)
+    for index, way in enumerate(network.ways):
+        if index % 1024 == 0:
+            checkpoint(progress)
+        if any(identifier not in network.nodes for identifier in way.nodes):
+            raise ProviderFailure("Overpass 响应缺少道路节点，无法确认区域完整性。", status=502)
+    return replace(network, provenance={"provider": host, "bounds": list(box),
+                                       "sha256": hashlib.sha256(data).hexdigest()})
+
+
+def _cached_piece(url, box, cache_dir, progress):
+    host = urlsplit(url).hostname
+    for request_timeout in (12, 32):
+        query = _overpass_query(box, request_timeout)
+        path = _cache_file(cache_dir, "roads", url + "\n" + query)
+        cached = _load_cache(path, MAX_OVERPASS_BYTES,
+                             lambda data: _parse_road_piece(data, host, box, progress), progress)
+        if cached is not None:
+            return cached, {"endpoint": _provider_key(url), "file": path.name, "bounds": box}
+    return None
+
+
+def _covering_network(bounds, providers, cache_dir, progress):
+    allowed = {_provider_key(url): url for url in providers}
+    index = Path(cache_dir) / "osm" / "coverage"
+    exact = _cache_file(cache_dir, "coverage", repr((bounds, providers)))
+    south, west, north, east = bounds
+    candidates = [exact, *(file for file in sorted(index.glob("*.json"))[:255] if file != exact)]
+    for file in candidates:
+        checkpoint(progress)
+        record = _load_cache(file, 8192, json.loads)
+        if not isinstance(record, dict):
+            continue
+        try:
+            a, b, c, d = _bbox(record["bounds"])
+            pieces = record["pieces"]
+            if not (a <= south < north <= c and b <= west < east <= d and 1 <= len(pieces) <= 4):
+                continue
+            saved_bounds = (a, b, c, d)
+            checks = _public_boxes(saved_bounds) if all(url in _PUBLIC_OVERPASS for url in providers) else (saved_bounds,)
+            recorded = sorted(_bbox(piece["bounds"]) for piece in pieces)
+            if recorded not in ([saved_bounds], sorted(checks)):
+                continue
+            cached = []
+            for piece in pieces:
+                url = allowed[piece["endpoint"]]
+                host = urlsplit(url).hostname
+                box = _bbox(piece["bounds"])
+                name = piece["file"]
+                expected = {_cache_file(cache_dir, "roads", url + "\n" + _overpass_query(box, seconds)).name
+                            for seconds in (12, 32)}
+                if name not in expected:
+                    break
+                network = _load_cache(index.parent / "roads" / name, MAX_OVERPASS_BYTES,
+                                      lambda data: _parse_road_piece(data, host, box, progress), progress)
+                if network is None:
+                    break
+                cached.append(network)
+            if len(cached) == len(pieces):
+                return _merge_networks(cached, bounds)
+        except (KeyError, ValueError, TypeError):
+            continue
+    return None
+
+
+def _merge_networks(networks, bounds):
+    hosts = list(dict.fromkeys(net.provenance["provider"] for net in networks))
+    source = f"OpenStreetMap · Overpass ({', '.join(hosts)}) · {OSM_ATTRIBUTION}"
+    nodes, ways, places, restrictions = {}, {}, {}, {}
+    for network in networks:
+        nodes.update(network.nodes)
+        ways.update((way.id, way) for way in network.ways)
+        places.update((place, None) for place in network.places)
+        restrictions.update((rule, None) for rule in network.restrictions)
+    if not ways:
+        raise ValueError("该 OSM 数据没有可建模的道路，请扩大所选区域或导入包含道路的文件。")
+    provenance = {"kind": "overpass", "providers": hosts, "bounds_wgs84": list(bounds),
+                  "tiles": [net.provenance for net in networks], "attribution": OSM_ATTRIBUTION}
+    return RoadNetwork(nodes, tuple(ways.values()), source, tuple(places),
+                       tuple(restrictions), provenance)
+
+
+def fetch_network(bounds, cache_dir: str | Path, endpoint: str | None = None, *, progress=None) -> RoadNetwork:
+    """Reuse complete OSM coverage or fetch bounded tiles with a public mirror for transient failures."""
+    bounds = _bbox(bounds)
+    east_asia = 10 <= bounds[0] < bounds[2] <= 54 and 70 <= bounds[1] < bounds[3] <= 150
+    providers = ((_endpoint(endpoint),) if endpoint else
+                 (DEFAULT_OVERPASS, ASIA_OVERPASS, MIRROR_OVERPASS) if east_asia else
+                 (DEFAULT_OVERPASS, MIRROR_OVERPASS))
+    public = not endpoint or endpoint in _PUBLIC_OVERPASS
+    boxes = _public_boxes(bounds) if public else (bounds,)
+    update(progress, 0, "检查 OSM 路网缓存")
+    cached = _covering_network(bounds, providers, cache_dir, progress)
     if cached is not None:
+        update(progress, 100, "已复用涵盖所选范围的 OSM 路网")
         return cached
-    data = _download(url, "Overpass", MAX_OVERPASS_BYTES, timeout=43,
-                     data=urlencode({"data": query}).encode("ascii"))
-    try:
-        result = parse(data)
-    except (json.JSONDecodeError, UnicodeError) as error:
-        raise ValueError("Overpass 回包不是可读的路网 JSON。") from error
-    _put_cache(cache, data)
-    return result
+
+    networks, pieces = [], []
+    if len(boxes) > 1:
+        original = next((found for url in providers
+                         if (found := _cached_piece(url, bounds, cache_dir, progress)) is not None), None)
+        if original is not None:
+            network, piece = original
+            networks.append(network)
+            pieces.append(piece)
+            boxes = ()
+    preferred = providers
+    deadline = time.monotonic() + (44 if public else 25)
+    for index, box in enumerate(boxes):
+        checkpoint(progress)
+        cached = next((seen for url in preferred
+                       if (seen := _cached_piece(url, box, cache_dir, progress)) is not None), None)
+        if cached is not None:
+            network, piece = cached
+        else:
+            for attempt, url in enumerate(preferred):
+                checkpoint(progress)
+                host = urlsplit(url).hostname
+                update(progress, index * 100 / len(boxes), f"获取 OSM 路网 {index + 1}/{len(boxes)} · {host}")
+                query = _overpass_query(box, 12)
+                path = _cache_file(cache_dir, "roads", url + "\n" + query)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ValueError("选区路网查询已达本次时限。已完成的分块会缓存，可稍后继续。")
+                try:
+                    data = provider_download(url, "Overpass", MAX_OVERPASS_BYTES, min(14, remaining), cache_dir,
+                                             data=urlencode({"data": query}).encode("ascii"), progress=progress)
+                    checkpoint(progress)
+                    network = _parse_road_piece(data, host, box, progress)
+                except ProviderFailure as error:
+                    if not error.transient or attempt == len(preferred) - 1:
+                        raise
+                    continue
+                except (json.JSONDecodeError, UnicodeError) as error:
+                    if attempt != len(preferred) - 1:
+                        continue
+                    raise ValueError("Overpass 回包不是可读的路网 JSON。") from error
+                _put_cache(path, data)
+                piece = {"endpoint": _provider_key(url), "file": path.name, "bounds": box}
+                preferred = (url, *(item for item in providers if item != url))
+                break
+        networks.append(network)
+        pieces.append(piece)
+
+    checkpoint(progress)
+    network = _merge_networks(networks, bounds)
+    key = _cache_file(cache_dir, "coverage", repr((bounds, providers)))
+    _put_cache(key, json.dumps({"bounds": bounds, "pieces": pieces}, separators=(",", ":")).encode())
+    update(progress, 100, "OSM 路网已就绪")
+    return network
 
 
 def _normalize(value: str) -> str:
@@ -423,7 +644,7 @@ def _search_local(query: str, network: RoadNetwork | None, limit: int) -> list[P
     return [place for _, place in ranked[:limit]]
 
 
-def _reserve_search(cache: Path, host: str) -> None:
+def _reserve_search(cache: Path, host: str, progress=None) -> None:
     """Enforce the provider interval across clients sharing the application cache."""
     cache.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -435,6 +656,7 @@ def _reserve_search(cache: Path, host: str) -> None:
             now = time.monotonic()
             if previous is not None and 0 <= now - previous[0] < 1:
                 time.sleep(1 - (now - previous[0]))
+            checkpoint(progress)
             database.execute("INSERT OR REPLACE INTO request_clock VALUES (?, ?)", (host, time.monotonic()))
             database.commit()
         finally:
@@ -527,9 +749,11 @@ class _Segment:
     backward: bool
 
 
-def _segments(network: RoadNetwork) -> list[_Segment]:
+def _segments(network: RoadNetwork, progress=None) -> list[_Segment]:
     segments = []
-    for way in network.ways:
+    for index, way in enumerate(network.ways):
+        if index % 256 == 0:
+            checkpoint(progress)
         forward, backward = _directions(way.tags)
         if not (forward or backward):
             continue
@@ -549,9 +773,11 @@ class _Snap:
     metres: float
 
 
-def _projections(query: GeoPoint, nodes: dict[str, GeoPoint], segments: list[_Segment]):
+def _projections(query: GeoPoint, nodes: dict[str, GeoPoint], segments: list[_Segment], progress=None):
     east_scale = METRES_PER_DEGREE * max(1e-9, math.cos(math.radians(query.lat)))
     for index, segment in enumerate(segments):
+        if index % 512 == 0:
+            checkpoint(progress)
         if segment.length <= 0.005:
             continue
         a, b = nodes[segment.start], nodes[segment.finish]
@@ -577,16 +803,18 @@ def _snap_at(projection, nodes: dict[str, GeoPoint], segments: list[_Segment]) -
     return _Snap(index, fraction, point, math.sqrt(gap_squared))
 
 
-def _snap(query: GeoPoint, nodes: dict[str, GeoPoint], segments: list[_Segment]) -> _Snap:
-    best = min(_projections(query, nodes, segments), default=None)
+def _snap(query: GeoPoint, nodes: dict[str, GeoPoint], segments: list[_Segment], progress=None) -> _Snap:
+    best = min(_projections(query, nodes, segments, progress), default=None)
     if best is None:
         raise ValueError("这个范围没有可供车辆规划的道路段。")
     return _snap_at(best, nodes, segments)
 
 
-def _weak_components(segments: list[_Segment]) -> list[str]:
+def _weak_components(segments: list[_Segment], progress=None) -> list[str]:
     neighbors = defaultdict(list)
-    for segment in segments:
+    for index, segment in enumerate(segments):
+        if index % 1024 == 0:
+            checkpoint(progress)
         neighbors[segment.start].append(segment.finish)
         neighbors[segment.finish].append(segment.start)
     labels = {}
@@ -603,11 +831,11 @@ def _weak_components(segments: list[_Segment]) -> list[str]:
     return [labels[segment.start] for segment in segments]
 
 
-def _nearby_components(query, nearest, nodes, segments, groups) -> list[_Snap]:
+def _nearby_components(query, nearest, nodes, segments, groups, progress=None) -> list[_Snap]:
     radius = min(MAX_SNAP_METRES, nearest.metres + _SNAP_EXTRA_METRES)
     original_group = groups[nearest.index]
     best = {}
-    for projection in _projections(query, nodes, segments):
+    for projection in _projections(query, nodes, segments, progress):
         gap_squared, index, _ = projection
         group = groups[index]
         if group == original_group or gap_squared > radius ** 2:
@@ -646,9 +874,11 @@ class _Edge:
     length: float
 
 
-def _graph(segments: list[_Segment], splits: dict[int, list]) -> dict[str, list[_Edge]]:
+def _graph(segments: list[_Segment], splits: dict[int, list], progress=None) -> dict[str, list[_Edge]]:
     graph = defaultdict(list)
     for index, segment in enumerate(segments):
+        if index % 1024 == 0:
+            checkpoint(progress)
         points = [(0.0, segment.start), *sorted(splits.get(index, ())), (1.0, segment.finish)]
         for (previous, a), (current, b) in zip(points, points[1:]):
             length = segment.length * (current - previous)
@@ -676,7 +906,7 @@ class _NoRoute(ValueError):
     pass
 
 
-def _shortest_path(graph, start: str, finish: str, nodes, restrictions) -> RoutePath:
+def _shortest_path(graph, start: str, finish: str, nodes, restrictions, progress=None) -> RoutePath:
     by_node = defaultdict(list)
     for rule in restrictions:
         by_node[rule.via].append(rule)
@@ -685,7 +915,11 @@ def _shortest_path(graph, start: str, finish: str, nodes, restrictions) -> Route
     queue = [(0.0, next(serial), source)]
     best = {source: 0.0}
     traces = {}
+    processed = 0
     while queue:
+        if processed % 256 == 0:
+            checkpoint(progress)
+        processed += 1
         travel, _, state = heapq.heappop(queue)
         if travel != best[state]:
             continue
@@ -711,38 +945,38 @@ def _shortest_path(graph, start: str, finish: str, nodes, restrictions) -> Route
     raise _NoRoute("起点至终点未找到可通行的道路。请检查单行、进出权限和所选区域。")
 
 
-def _route_at_snaps(network, segments, start_snap, end_snap) -> RoutePath:
+def _route_at_snaps(network, segments, start_snap, end_snap, progress=None) -> RoutePath:
     nodes = dict(network.nodes)
     splits = defaultdict(list)
     a = _snap_name(start_snap, segments, nodes, splits, "@trackworkbench-start")
     b = _snap_name(end_snap, segments, nodes, splits, "@trackworkbench-end")
     if a == b:
         raise _NoRoute("起点与终点吸附到同一道路位置。请拉开两点。")
-    return _shortest_path(_graph(segments, splits), a, b, nodes, network.restrictions)
+    return _shortest_path(_graph(segments, splits, progress), a, b, nodes, network.restrictions, progress)
 
 
-def find_route(network: RoadNetwork, start: GeoPoint, end: GeoPoint) -> RoutePath:
+def find_route(network: RoadNetwork, start: GeoPoint, end: GeoPoint, *, progress=None) -> RoutePath:
     """Find a shortest driving path. Route endpoints are the actual snapped positions."""
-    segments = _segments(network)
+    segments = _segments(network, progress)
     if not segments:
         raise ValueError("这个范围没有可供车辆规划的连通道路。")
-    start_snap, end_snap = (_snap(point, network.nodes, segments) for point in (start, end))
+    start_snap, end_snap = (_snap(point, network.nodes, segments, progress) for point in (start, end))
     for name, snap in (("起点", start_snap), ("终点", end_snap)):
         if snap.metres > MAX_SNAP_METRES:
             raise ValueError(f"{name}距最近可行道路 {snap.metres:.0f} 米。请把点设在道路附近。")
     try:
-        return _route_at_snaps(network, segments, start_snap, end_snap)
+        return _route_at_snaps(network, segments, start_snap, end_snap, progress)
     except _NoRoute:
-        groups = _weak_components(segments)
+        groups = _weak_components(segments, progress)
         if groups[start_snap.index] == groups[end_snap.index]:
             raise
-        starts = _nearby_components(start, start_snap, network.nodes, segments, groups)
-        finishes = _nearby_components(end, end_snap, network.nodes, segments, groups)
+        starts = _nearby_components(start, start_snap, network.nodes, segments, groups, progress)
+        finishes = _nearby_components(end, end_snap, network.nodes, segments, groups, progress)
         by_group = {groups[snap.index]: snap for snap in finishes}
         pairs = [(left, by_group[groups[left.index]]) for left in starts if groups[left.index] in by_group]
         for left, right in sorted(pairs, key=lambda pair: pair[0].metres + pair[1].metres):
             try:
-                return _route_at_snaps(network, segments, left, right)
+                return _route_at_snaps(network, segments, left, right, progress)
             except _NoRoute:
                 continue
         raise

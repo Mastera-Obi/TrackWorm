@@ -1,6 +1,5 @@
 """Same-origin desktop map service with asynchronous construction and file export."""
 
-from bisect import bisect_left
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
@@ -19,14 +18,18 @@ from threading import BoundedSemaphore, Event, Lock
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from ..backend.pipeline import MODES, area_bounds, coordinates
+from ..backend.progress import checkpoint, section, update
 from ..backend.products import FORMATS, export_products, load_project
 from ..backend.scene import SceneSettings
 from ..geometry import Settings, build_track
 from ..project import load_project as load_legacy_project
 from ..route import load_height_tiles, load_route, looks_closed
+from . import project_api
+from .ac_link import ACLink
 from .catalog import Sources, height_paths
 from .jobs import JobResult, Jobs, RequestError
-from .preview import write_preview
+from .planting import PlantEditorStore
+from .preview import elevation_profile, write_preview
 
 
 _log = getLogger(__name__)
@@ -45,7 +48,7 @@ _ASSET_TYPES = {
 }
 _DOWNLOAD_TYPES = {"ac": "application/zip", "project": "application/zip",
                    "metadata": "application/json", "attribution": "text/plain; charset=utf-8"}
-_JOB_PATH = re.compile(r"/api/jobs/([a-f0-9]{32})(?:/(preview|open-folder|files/[a-z]+))?")
+_JOB_PATH = re.compile(r"/api/jobs/([a-f0-9]{32})(?:/(geometry|preview|open-folder|cancel|files/[a-z]+))?")
 
 
 def _fields(value, allowed, required=()):
@@ -87,45 +90,20 @@ def _scene_settings(value, mode):
     return SceneSettings(**settings)
 
 
-def _profile(model, scene):
-    if not model.centerline:
-        return [], None
-    datum = scene.get("elevation_datum_m")
-    try:
-        absolute = type(datum) in (int, float) and isfinite(datum)
-    except OverflowError:
-        absolute = False
-    y_origin = datum if absolute else -model.centerline[0][1]
-    stations = model.distances
-
-    if len(stations) <= 201:
-        values = [[s, point[1] + y_origin] for s, point in zip(stations, model.centerline)]
-    else:
-        values = [[0.0, model.centerline[0][1] + y_origin]]
-        for index in range(1, 200):
-            station = stations[-1] * index / 200
-            right = bisect_left(stations, station)
-            part = (station - stations[right - 1]) / (stations[right] - stations[right - 1])
-            y = model.centerline[right - 1][1]
-            y += part * (model.centerline[right][1] - y)
-            values.append([station, y + y_origin])
-        values.append([stations[-1], model.centerline[-1][1] + y_origin])
-    return values, "absolute" if absolute else "relative"
-
-
-def _job_result(model, scene, exports, directory, stage):
+def _job_result(model, scene, exports, directory, progress):
     files = {name: Path(exports[name]["path"]) for name in FORMATS if name in exports}
     metadata = exports.get("metadata")
     if metadata is not None:
         files.update(metadata=Path(metadata["path"]), attribution=Path(metadata["attribution_path"]))
-    stage("正在准备 3D 预览")
+    update(progress, 92, "正在准备 3D 预览")
     preview = directory / "model.twview"
     preview_error = None
     try:
-        write_preview(model, preview)
+        write_preview(model, preview, progress=section(progress, 92, 98))
     except (OSError, ValueError) as error:
         preview, preview_error = None, str(error)
-    profile, reference = _profile(model, scene)
+    update(progress, 98, "正在核对导出内容")
+    profile, reference = elevation_profile(model, scene)
     return JobResult(scene, files, preview, preview_error, profile, reference)
 
 
@@ -151,10 +129,10 @@ def _legacy_format(path, name):
     return isinstance(data, dict) and data.get("format") == "track-workbench"
 
 
-def _import_model(path, name, height_uploads, stage):
-    stage("正在读取导入文件")
+def _import_model(path, name, height_uploads, progress):
+    update(progress, 0, "正在读取导入文件")
     if path.suffix == ".twproj":
-        return load_project(path)
+        return load_project(path, progress=progress)
 
     if _legacy_format(path, name):
         project = load_legacy_project(path)
@@ -166,8 +144,10 @@ def _import_model(path, name, height_uploads, stage):
         settings = Settings(closed=looks_closed(route))
     # Legacy projects refer to local paths; only HGT files explicitly uploaded in this session are used.
     tiles = height_paths(route.points, height_uploads)
-    stage("正在生成道路和地形")
-    model = build_track(route, settings, load_height_tiles(tiles))
+    checkpoint(progress)
+    update(progress, 45, "正在生成道路和地形")
+    model = build_track(route, settings, load_height_tiles(tiles), progress=section(progress, 45, 100))
+    update(progress, 100, "已读取路线与高程")
     return model, {"imported_file": name, "imported_height_tiles": [tile.name for tile in tiles],
                    "source": route.source, "elevation_source": model.elevation_source}
 
@@ -184,6 +164,9 @@ class _Studio:
     def __init__(self, cache, output):
         cache.mkdir(parents=True, exist_ok=True)
         self.sources = Sources(cache)
+        self.ac = ACLink(cache / "game-directory.json")
+        self.plants = PlantEditorStore()
+        self.plant_preview_lock = Lock()
         self._upload_workspace = TemporaryDirectory(prefix="trackbench-studio-imports-")
         try:
             self.upload_dir = Path(self._upload_workspace.name).resolve()
@@ -222,7 +205,8 @@ class _Studio:
             self.route_preview.release()
 
     def build(self, request):
-        _fields(request, ("mode", "start", "end", "bounds", "name", "terrain", "road_scope", "settings"), ("mode",))
+        _fields(request, ("mode", "start", "end", "bounds", "name", "terrain", "road_scope", "settings", "formats"),
+                ("mode",))
         mode = request["mode"]
         if mode not in MODES:
             raise ValueError("请选择路线、往返、路网或纯地形模式。")
@@ -235,6 +219,11 @@ class _Studio:
         if scope not in ("all", "motor"):
             raise ValueError("请选择全部道路或机动车道。")
         settings = _scene_settings(request.get("settings", {}), mode)
+        formats = request.get("formats", list(FORMATS))
+        if (not isinstance(formats, list) or len(formats) > len(FORMATS)
+                or any(not isinstance(fmt, str) or fmt not in FORMATS for fmt in formats)):
+            raise ValueError("导出格式须为 project、ac、obj、fbx 的列表。")
+        formats = tuple(dict.fromkeys(("project", *formats)))
         if mode in ("route", "roundtrip"):
             if "bounds" in request and request["bounds"] is not None:
                 raise ValueError("路线范围由起终点确定。")
@@ -247,16 +236,15 @@ class _Studio:
                 raise ValueError("纯地形模式需要启用地形。")
             backend = self.sources.select(bounds=bounds)
 
-        def run(directory, stage):
-            stage("正在读取路网与高程并生成工程")
+        def run(directory, progress):
             model, result = backend.build_with_model(
                 mode, directory, name=name, bounds=bounds, terrain=terrain,
                 start=request.get("start"), end=request.get("end"), road_scope=scope, settings=settings,
+                formats=formats, progress=section(progress, 0, 91),
             )
-            return _job_result(model, result["scene"], result["outputs"], directory, stage)
+            return _job_result(model, result["scene"], result["outputs"], directory, progress)
 
-        job = self.jobs.submit(name, run)
-        return {"id": job["id"], "status": job["status"]}
+        return self.jobs.submit(name, run, request=request)
 
     def import_file(self, path, name, suffix):
         if suffix in (".osm", ".osm.json"):
@@ -268,23 +256,18 @@ class _Studio:
 
         height_uploads = self.sources.height_uploads()
 
-        def run(directory, stage):
-            try:
-                model, metadata = _import_model(path, name, height_uploads, stage)
-            finally:
-                self.release_upload(path)
-            stage("正在导出工程文件")
-            exports = export_products(model, directory, metadata)
+        def run(directory, progress):
+            model, metadata = _import_model(path, name, height_uploads, section(progress, 0, 43))
+            exports = export_products(model, directory, metadata, progress=section(progress, 43, 91))
             inherited = metadata.get("scene")
             scene = {**(inherited if isinstance(inherited, dict) else {}),
                      "mesh_faces": sum(len(mesh.triangles) for mesh in model.meshes),
                      "source": model.source, "elevation_source": model.elevation_source}
             scene.setdefault("mode", "import")
             scene.setdefault("route_lengths_m", [model.length] if model.centerline else [])
-            return _job_result(model, scene, exports, directory, stage)
+            return _job_result(model, scene, exports, directory, progress)
 
-        job = self.jobs.submit(name, run)
-        return {"id": job["id"]}
+        return self.jobs.submit(name, run, request={"import_file": name}, cleanup=lambda: self.release_upload(path))
 
 
 def _asset_root():
@@ -363,10 +346,10 @@ class _Handler(BaseHTTPRequestHandler):
             raise RequestError(400, "请求没有数据。")
         return length
 
-    def _json_body(self):
+    def _json_body(self, limit=MAX_JSON):
         if self.headers.get_content_type() != "application/json":
             raise RequestError(415, "请求须使用 application/json。")
-        length = self._length(MAX_JSON)
+        length = self._length(limit)
         data = self.rfile.read(length)
         if len(data) != length:
             raise RequestError(400, "请求提前结束。")
@@ -428,8 +411,10 @@ class _Handler(BaseHTTPRequestHandler):
             raise RequestError(404, "没有找到此文件。")
         self._file(target, content_type)
 
-    def _read(self, path):
+    def _read(self, path, query):
         studio = self.server.studio
+        if path.startswith(("/api/projects", "/api/ac")) and project_api.read(self,path,query):
+            return
         if path == "/api/config":
             self._json(200, studio.sources.config())
         elif path == "/api/map-overlay":
@@ -438,6 +423,8 @@ class _Handler(BaseHTTPRequestHandler):
             identifier, action = match.groups()
             if not action:
                 self._json(200, studio.jobs.get(identifier))
+            elif action == "geometry":
+                self._json(200, studio.jobs.geometry(identifier))
             elif action == "preview" or action.startswith("files/"):
                 format_name = action.removeprefix("files/")
                 file = studio.jobs.output_file(identifier, format_name)
@@ -450,6 +437,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _write(self, path, query):
         studio = self.server.studio
+        if path.startswith(("/api/projects", "/api/ac")) and project_api.write(self,path):
+            return
         if path == "/api/search":
             body = _fields(self._json_body(), ("query", "limit"), ("query",))
             self._json(200, {"places": studio.sources.search(body["query"], body.get("limit", 5))})
@@ -462,6 +451,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(202 if "id" in result else 200, result)
         elif match := _JOB_PATH.fullmatch(path):
             identifier, action = match.groups()
+            if action == "cancel":
+                _fields(self._json_body(), ())
+                self._json(200, studio.jobs.cancel(identifier))
+                return
             if action != "open-folder":
                 raise RequestError(404, "没有找到此接口。")
             _fields(self._json_body(), ())
@@ -480,13 +473,15 @@ class _Handler(BaseHTTPRequestHandler):
             if self.command == "POST":
                 self._write(target.path, target.query)
             elif self.command in ("GET", "HEAD"):
-                self._read(target.path)
+                self._read(target.path,target.query)
             else:
                 raise RequestError(405, "此接口不接受该请求方法。")
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, socket.timeout):
             self.close_connection = True
         except RequestError as error:
             self._error(error.status, str(error))
+        except FileNotFoundError as error:
+            self._error(404, str(error))
         except (ValueError, TypeError, UnicodeError) as error:
             self._error(400, str(error))
         except OSError as error:

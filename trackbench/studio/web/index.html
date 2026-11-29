@@ -16,6 +16,7 @@
     <nav class="pages" aria-label="工作区">
       <button id="map-tab" class="page-tab active" aria-current="page"><i data-i="map"></i>地图编辑</button>
       <button id="results-tab" class="page-tab"><i data-i="box"></i>构建结果 <span id="job-count">0</span></button>
+      <button id="projects-tab" class="page-tab"><i data-i="folder"></i>工程</button>
     </nav>
     <div class="mast-actions">
       <span class="connection"><b id="service-dot"></b><span id="service-state">连接中</span></span>
@@ -23,6 +24,11 @@
       <input id="import-file" type="file" accept=".gpx,.kml,.geojson,.json,.csv,.twproj,.osm,.hgt" hidden>
     </div>
   </header>
+  <section id="build-monitor" class="build-monitor" aria-label="后台构建进度" hidden>
+    <div class="monitor-core"><i data-i="build"></i><div><div class="monitor-title"><strong id="monitor-name"></strong><span id="monitor-state"></span></div><div id="monitor-stage" role="status"></div></div></div>
+    <div class="monitor-meter"><progress id="job-progress" max="100" aria-label="构建进度"></progress><div><b id="monitor-percent"></b><span id="monitor-elapsed"></span></div></div>
+    <div class="monitor-actions"><select id="monitor-select" aria-label="选择要监控的任务" hidden></select><button id="monitor-details" class="small-btn">查看任务</button><button id="cancel-job" class="small-btn cancel-btn">取消构建</button><button id="dismiss-monitor" class="small-btn" hidden>收起</button></div>
+  </section>
   <main class="workspace">
     <aside class="inspector" aria-label="建模参数">
       <div class="inspector-scroll">
@@ -43,6 +49,7 @@
           </div>
           <div class="route-tools"><label class="switch-label"><input id="roundtrip" type="checkbox"><span class="switch"></span>独立计算返程</label><button id="swap-points" class="text-btn" title="交换起终点"><i data-i="swap"></i>互换</button></div>
           <div id="route-feedback" class="field-feedback" role="status" hidden></div>
+          <button id="stop-route" class="text-btn" hidden>停止预览请求</button>
           <button id="retry-route" class="text-btn" hidden><i data-i="refresh"></i>重试路线预览</button>
           <div id="point-search" class="search-results inset" hidden></div>
         </section>
@@ -69,7 +76,12 @@
           </details>
         </section>
       </div>
-      <div class="build-footer"><div class="formats-line"><span>输出格式</span><strong id="format-hint">AC ZIP · OBJ · FBX · TWPROJ</strong></div><button id="build-btn" class="build-btn"><i data-i="build"></i><span>生成赛道</span><i data-i="arrow"></i></button><div id="build-message" class="field-feedback" role="status" hidden></div></div>
+      <div class="build-footer">
+        <div class="formats-line"><span>生成文件</span><strong id="format-hint">TWPROJ 工程 · AC ZIP</strong></div>
+        <div class="extra-formats"><span>额外导出</span><label><input id="export-obj" type="checkbox">OBJ</label><label><input id="export-fbx" type="checkbox">FBX</label><button id="save-draft-as" class="text-btn" hidden>另存草稿</button></div>
+        <div class="build-launch"><button id="build-btn" class="build-btn"><i data-i="build"></i><span>生成赛道</span><i data-i="arrow"></i></button><button id="save-draft" class="outline-btn">保存草稿</button></div>
+        <div id="build-message" class="field-feedback" role="status" hidden></div>
+      </div>
     </aside>
     <section id="map-view" class="map-workspace" aria-label="地图工作区">
       <div id="map" aria-label="可交互道路地图" tabindex="0"></div>
@@ -89,10 +101,12 @@
       <div id="map-status" class="map-status"><span class="map-status-primary"><i data-i="database"></i><span id="source-name">正在读取地图</span></span><span id="cursor-coords">WGS 84</span><span id="zoom-level"></span></div>
     </section>
     <section id="results-view" aria-label="构建结果" hidden>
-      <div class="result-header"><h1>构建结果</h1><button id="back-to-map" class="outline-btn"><i data-i="map"></i>返回地图</button></div>
+      <div class="result-header"><h1 id="result-page-title">构建结果</h1><div class="header-controls"><button id="back-to-projects" class="outline-btn" hidden><i data-i="folder"></i>返回工程</button><button id="back-to-map" class="outline-btn"><i data-i="map"></i>返回地图</button></div></div>
       <div id="empty-results" class="empty-results"><i data-i="box"></i><h2>尚无构建结果</h2><p>回到地图选定路线或范围，即可生成赛道或地形。</p></div>
       <div id="result-detail" hidden>
         <div class="result-heading"><div><h2 id="job-name"></h2><div class="job-state"><b id="job-indicator"></b><span id="job-stage" role="status"></span></div></div><select id="job-select" aria-label="切换构建任务"></select></div>
+        <div id="project-actions" class="project-actions" hidden><button id="reuse-project" class="outline-btn" hidden><i data-i="map"></i>复用地图参数</button><button id="edit-plants" class="outline-btn"><i data-i="mountain"></i>本地植被编辑</button><button id="install-ac" class="ac-primary" hidden>安装到 AC</button><label id="ac-layout-row" hidden>练习布局 <select id="ac-layout" aria-label="练习赛道布局"></select></label><button id="open-ac" class="outline-btn" hidden>在 AC 中打开</button><button id="result-ac-config" class="text-btn" hidden><i data-i="settings"></i>AC 设置</button></div>
+        <p id="ac-action-message" class="field-feedback" role="status" hidden></p>
         <div class="viewer-wrap"><canvas id="preview-canvas" aria-label="三维模型预览"></canvas><div class="viewer-label"><i data-i="box"></i>三维预览</div><button id="reset-view" aria-label="复位三维视角" title="复位三维视角" hidden><i data-i="focus"></i></button><div id="viewer-message" class="viewer-message" role="status"></div></div>
         <div id="scene-stats" class="scene-stats" hidden></div>
         <div id="profile-panel" class="profile-panel" hidden><div><h2>路线纵剖面</h2><span id="profile-range"></span></div><svg viewBox="0 0 1000 68" preserveAspectRatio="none" role="img" aria-label="路线距离与高程纵剖面"><polygon id="profile-fill" fill="#dfead5"/><polyline id="profile-line" fill="none" stroke="#52865d" stroke-width="1.7" vector-effect="non-scaling-stroke"/></svg></div>
@@ -100,7 +114,20 @@
         <div id="files" class="files"></div>
       </div>
     </section>
+    <section id="projects-view" aria-label="本地工程库" hidden>
+      <div class="result-header"><div><h1>工程</h1><p>本机保存的赛道与地形</p></div><button id="library-ac-config" class="outline-btn"><i data-i="settings"></i>AC 游戏目录</button></div>
+      <div class="library-bar"><div class="archive-tabs" role="group" aria-label="归档筛选"><button id="projects-active" aria-pressed="true">我的工程</button><button id="projects-archived" aria-pressed="false">已归档</button></div><label class="library-search"><i data-i="search"></i><input id="project-search" type="search" placeholder="搜索工程名称" aria-label="搜索工程名称"></label><button id="refresh-projects" class="outline-btn" aria-label="刷新工程列表" title="刷新工程列表"><i data-i="refresh"></i></button></div>
+      <p id="library-state" role="status"></p><div id="project-list" class="project-list"></div>
+    </section>
+    <section id="construction-view" aria-label="构建过程" hidden>
+      <canvas id="construction-canvas" aria-label="真实地图选区与道路逐步绘制"></canvas>
+      <div class="construction-head"><div><div class="construction-kicker"><i data-i="layers"></i><span id="construction-mode"></span></div><h1 id="construction-name"></h1><p id="construction-source"></p></div><button id="minimize-construction" class="outline-btn"><i data-i="map"></i>收起到地图</button></div>
+      <div id="construction-facilities" class="construction-facilities" hidden></div>
+      <div class="construction-footer"><div class="construction-current"><div><span id="construction-state"></span><h2 id="construction-stage" role="status"></h2></div><strong id="construction-percent"></strong></div><div class="construction-rail" id="construction-rail"></div><p id="construction-context"></p></div>
+    </section>
   </main>
+  <dialog id="rename-dialog"><form id="rename-form"><h2>重命名工程</h2><label>工程名称<input id="rename-input" maxlength="160" required autocomplete="off"></label><p id="rename-message" class="field-feedback" role="status" hidden></p><div class="dialog-actions"><button type="button" id="rename-close" class="outline-btn">取消</button><button class="ac-primary">保存名称</button></div></form></dialog>
+  <dialog id="ac-dialog"><form id="ac-config-form"><h2>Assetto Corsa 游戏目录</h2><p id="ac-status" role="status"></p><label>游戏根目录<input id="ac-root" required autocomplete="off" spellcheck="false" placeholder="例如 D:\SteamLibrary\steamapps\common\assettocorsa"></label><p class="dialog-hint">填写包含 acs.exe 和 content/tracks 的 Assetto Corsa 安装目录。</p><p id="ac-config-message" class="field-feedback" role="status" hidden></p><div class="dialog-actions"><button type="button" id="ac-close" class="outline-btn">关闭</button><button class="ac-primary">保存目录</button></div></form></dialog>
   <div id="toast" role="status" aria-live="polite" hidden></div>
 </body>
 </html>
