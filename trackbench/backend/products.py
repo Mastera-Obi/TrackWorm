@@ -1,0 +1,398 @@
+"""Portable projects and independent Assetto Corsa and editor outputs."""
+
+from __future__ import annotations
+
+from dataclasses import fields, replace
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import shutil
+import stat
+import tempfile
+from threading import Lock
+import zipfile
+
+from ..export import _staged_path, _track_id, export_ac, export_obj
+from ..geometry import Mesh, TrackModel
+from ..kn5 import MATERIALS
+from .fbx import export_fbx
+
+
+FORMATS = ("project", "ac", "obj", "fbx")
+PROJECT_FORMAT = "trackbench-project"
+PROJECT_VERSION = 1
+_MODEL_ENTRY = "model.json"
+_METADATA_ENTRY = "metadata.json"
+_MANIFEST_ENTRY = "manifest.json"
+_ENTRY_LIMITS = {
+    _MODEL_ENTRY: 256 * 1024 * 1024,
+    _METADATA_ENTRY: 32 * 1024 * 1024,
+    _MANIFEST_ENTRY: 64 * 1024,
+}
+_PUBLISH_LOCK = Lock()
+
+
+def _json_bytes(value, *, pretty=False):
+    try:
+        text = json.dumps(
+            value, ensure_ascii=False, sort_keys=True, allow_nan=False,
+            indent=2 if pretty else None, separators=None if pretty else (",", ":"),
+        )
+        return (text + "\n").encode("utf-8")
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise ValueError("Project data must be valid UTF-8 JSON") from exc
+
+
+def _unique_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate JSON key {key!r}")
+        result[key] = value
+    return result
+
+
+def _finite(value):
+    if type(value) not in (int, float):
+        raise ValueError("Expected a numeric coordinate, distance or width")
+    try:
+        if math.isfinite(value):
+            return value
+    except OverflowError:
+        pass
+    raise ValueError("Expected a finite project number")
+
+
+def _nonstandard_constant(value):
+    raise ValueError(f"Unsupported JSON number {value}")
+
+
+def _read_json(data, entry):
+    try:
+        return json.loads(data.decode("utf-8"), object_pairs_hook=_unique_fields,
+                          parse_float=lambda value: _finite(float(value)),
+                          parse_constant=_nonstandard_constant)
+    except (ValueError, RecursionError) as exc:
+        raise ValueError(f"Invalid project JSON in {entry}: {exc}") from exc
+
+
+def _record(value, names):
+    expected = set(names)
+    if not isinstance(value, dict) or set(value) != expected:
+        raise ValueError(f"Expected project fields {', '.join(sorted(expected))}")
+    return value
+
+
+def _text(value, label):
+    if not isinstance(value, str) or "\0" in value or not value.strip():
+        raise ValueError(f"{label} must be a non-empty string without a null character")
+    return value
+
+
+def _sequence(value, label):
+    if not isinstance(value, (list, tuple)):
+        raise ValueError(f"{label} must be an array")
+    return value
+
+
+def _vectors(values, size, label):
+    result = []
+    for values_at_vertex in _sequence(values, label):
+        values_at_vertex = _sequence(values_at_vertex, label)
+        if len(values_at_vertex) != size:
+            raise ValueError(f"Each {label} entry must contain {size} values")
+        result.append(tuple(_finite(value) for value in values_at_vertex))
+    return tuple(result)
+
+
+def _triangles(values, vertex_count):
+    result = []
+    for triangle in _sequence(values, "triangle"):
+        triangle = _sequence(triangle, "triangle")
+        if (len(triangle) != 3
+                or any(type(index) is not int or not 0 <= index < vertex_count for index in triangle)
+                or len(set(triangle)) != 3):
+            raise ValueError("Invalid triangle vertex references")
+        result.append(tuple(triangle))
+    return tuple(result)
+
+
+def _mesh_record(mesh):
+    return {field.name: getattr(mesh, field.name) for field in fields(Mesh)}
+
+
+def _model_record(model):
+    result = {field.name: getattr(model, field.name) for field in fields(TrackModel)}
+    result["meshes"] = [_mesh_record(mesh) for mesh in model.meshes]
+    return result
+
+
+def _read_mesh(record):
+    mesh = _record(record, (field.name for field in fields(Mesh)))
+    name = _text(mesh["name"], "Mesh name")
+    material = _text(mesh["material"], "Mesh material")
+    if material not in MATERIALS:
+        raise ValueError(f"Unknown mesh material {material!r}")
+    positions = _vectors(mesh["positions"], 3, "position")
+    normals = _vectors(mesh["normals"], 3, "normal")
+    uvs = _vectors(mesh["uvs"], 2, "UV")
+    if len(positions) != len(normals) or len(positions) != len(uvs):
+        raise ValueError("Mesh normals and UVs must match the vertex count")
+    return Mesh(name, material, positions, _triangles(mesh["triangles"], len(positions)), normals, uvs)
+
+
+def _read_route(record):
+    width = _finite(record["width"])
+    centerline = _vectors(record["centerline"], 3, "centerline")
+    distances = tuple(_finite(entry) for entry in _sequence(record["distances"], "distance"))
+    if width < 0 or not distances or distances[0] != 0:
+        raise ValueError("Project width cannot be negative, and distances must start at zero")
+    if centerline:
+        if len(centerline) < 2 or len(centerline) != len(distances) or width <= 0:
+            raise ValueError("A route requires a positive width and at least two points with distances")
+        if any(end <= start for start, end in zip(distances, distances[1:])):
+            raise ValueError("Route distances must strictly increase")
+        if any((start[0], start[2]) == (end[0], end[2]) for start, end in zip(centerline, centerline[1:])):
+            raise ValueError("Each route segment must cover a horizontal distance")
+    elif distances != (0,):
+        raise ValueError("A terrain-only project requires one zero station")
+    return width, centerline, distances
+
+
+def _read_model(record):
+    model = _record(record, (field.name for field in fields(TrackModel)))
+    name = _text(model["name"], "Project name")
+    # A source label may be empty for a mesh built from a user's own data.
+    source, elevation_source = model["source"], model["elevation_source"]
+    if any(not isinstance(label, str) or "\0" in label for label in (source, elevation_source)):
+        raise ValueError("Source and elevation source must be strings without null characters")
+    closed = model["closed"]
+    if type(closed) is not bool:
+        raise ValueError("Project closed flag must be a boolean")
+    width, centerline, distances = _read_route(model)
+    if not centerline and closed:
+        raise ValueError("A terrain-only project requires open geometry")
+    meshes = tuple(_read_mesh(mesh) for mesh in _sequence(model["meshes"], "mesh"))
+    if not any(mesh.triangles for mesh in meshes):
+        raise ValueError("A project requires at least one triangular mesh")
+    return TrackModel(name, source, closed, width, centerline, distances, meshes, elevation_source)
+
+
+def _drive_layouts(model, metadata):
+    if "drive_layouts" not in metadata:
+        return None
+    records = _record(metadata["drive_layouts"], ("outbound", "return"))
+    layouts = {}
+    for key, suffix in (("outbound", "A → B"), ("return", "B → A")):
+        width, center, metres = _read_route(_record(records[key], ("width", "centerline", "distances")))
+        if not center:
+            raise ValueError("A driving layout requires a centerline")
+        layouts[key] = replace(model, name=f"{model.name} · {suffix}", width=width, closed=False,
+                               centerline=center, distances=metres)
+    return layouts
+
+
+def _metadata_object(value):
+    if not isinstance(value, dict):
+        raise ValueError("Source metadata must be a JSON object")
+    return value
+
+
+def _check_size(entry, size):
+    if size > _ENTRY_LIMITS[entry]:
+        raise ValueError(f"Project entry {entry} exceeds its size limit")
+
+
+def _zip_write(package, name, payload):
+    info = zipfile.ZipInfo(name)
+    info.external_attr = 0o644 << 16
+    package.writestr(info, payload, compress_type=zipfile.ZIP_DEFLATED, compresslevel=5)
+
+
+def _save_project(model_record, metadata_data, destination):
+    entries = {_MODEL_ENTRY: _json_bytes(model_record), _METADATA_ENTRY: metadata_data}
+    for name, data in entries.items():
+        _check_size(name, len(data))
+    manifest = {
+        "format": PROJECT_FORMAT,
+        "version": PROJECT_VERSION,
+        "entries": {
+            name: {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+            for name, data in entries.items()
+        },
+    }
+    destination = Path(destination)
+    if destination.suffix.lower() not in (".twproj", ".zip"):
+        raise ValueError("Expected a .twproj or .zip project destination")
+    with _staged_path(destination, destination.suffix.lower()) as staged:
+        with zipfile.ZipFile(staged, "w") as package:
+            _zip_write(package, _MANIFEST_ENTRY, _json_bytes(manifest, pretty=True))
+            for name, data in entries.items():
+                _zip_write(package, name, data)
+    return {"path": str(destination.resolve()), "version": PROJECT_VERSION}
+
+
+def write_project(model: TrackModel, metadata: dict, destination: Path) -> dict:
+    """Write a complete geometry snapshot with a versioned, checksum-verified manifest."""
+    model_record = _model_record(model)
+    _read_model(model_record)
+    return _save_project(model_record, _json_bytes(_metadata_object(metadata), pretty=True), destination)
+
+
+def load_project(path: Path) -> tuple[TrackModel, dict]:
+    """Validate and read a project ZIP entirely in memory without extracting files."""
+    try:
+        with zipfile.ZipFile(path) as package:
+            info = package.infolist()
+            expected = set(_ENTRY_LIMITS)
+            if len(info) != len(expected) or {entry.filename for entry in info} != expected:
+                raise ValueError("Unexpected, duplicate or missing project ZIP entries")
+            for entry in info:
+                if entry.orig_filename != entry.filename or stat.S_ISLNK(entry.external_attr >> 16):
+                    raise ValueError(f"Unsupported file reference in project entry {entry.filename}")
+                if entry.flag_bits & 1 or entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                    raise ValueError(f"Unsupported encoding for project entry {entry.filename}")
+                _check_size(entry.filename, entry.file_size)
+            manifest = _record(
+                _read_json(package.read(_MANIFEST_ENTRY), _MANIFEST_ENTRY), ("format", "version", "entries")
+            )
+            if (manifest["format"] != PROJECT_FORMAT or type(manifest["version"]) is not int
+                    or manifest["version"] != PROJECT_VERSION):
+                raise ValueError("Unsupported project format or version")
+            entries = _record(manifest["entries"], (_MODEL_ENTRY, _METADATA_ENTRY))
+
+            def read_entry(name):
+                digest = _record(entries[name], ("size", "sha256"))
+                data = package.read(name)
+                if (type(digest["size"]) is not int or digest["size"] != len(data)
+                        or digest["sha256"] != hashlib.sha256(data).hexdigest()):
+                    raise ValueError(f"Project checksum mismatch in {name}")
+                return _read_json(data, name)
+
+            model = _read_model(read_entry(_MODEL_ENTRY))
+            metadata = _metadata_object(read_entry(_METADATA_ENTRY))
+    except zipfile.BadZipFile as exc:
+        raise ValueError(f"Invalid project ZIP: {exc}") from exc
+    return model, metadata
+
+
+def _provider_credits(record):
+    if isinstance(record, dict):
+        for key in sorted(record):
+            value = record[key]
+            if key in {"attribution", "attribution_url", "data_sources_url", "license_url"}:
+                items = (value,) if isinstance(value, str) else value
+                if isinstance(items, (tuple, list)):
+                    yield from (item for item in items if isinstance(item, str) and item.strip())
+            yield from _provider_credits(value)
+    elif isinstance(record, (tuple, list)):
+        for value in record:
+            yield from _provider_credits(value)
+
+
+def _attribution(model, metadata):
+    lines = [model.name]
+    lines.extend(label for label in (model.source, model.elevation_source) if label)
+    lines.extend(_provider_credits(metadata))
+    return "\n".join(dict.fromkeys(lines)) + "\n\nSee DATA_SOURCES.json or the .sources.json sidecar.\n"
+
+
+def _publish(staged_files, directory):
+    """Publish an export batch only after every requested file has been written."""
+    with _PUBLISH_LOCK:
+        targets = {directory / file.name: file for file in staged_files}
+        for target in targets:
+            if target.is_symlink() or (target.exists() and not target.is_file()):
+                raise ValueError(f"Cannot replace output path {target}")
+        recovery = None
+        backups = {}
+        published = []
+        restore_failed = False
+        try:
+            existing = [target for target in targets if target.exists()]
+            if existing:
+                recovery = Path(tempfile.mkdtemp(prefix=".trackbench-previous-", dir=directory))
+                for target in existing:
+                    backup = recovery / target.name
+                    try:
+                        os.link(target, backup)
+                    except OSError:
+                        shutil.copy2(target, backup)
+                    backups[target] = backup
+            for target, file in targets.items():
+                os.replace(file, target)
+                published.append(target)
+        except OSError as exc:
+            for target in reversed(published):
+                try:
+                    if target in backups:
+                        os.replace(backups[target], target)
+                    else:
+                        target.unlink(missing_ok=True)
+                except OSError:
+                    restore_failed = True
+            if restore_failed and recovery is not None:
+                raise OSError(f"Export rollback incomplete. Previous files are in {recovery}") from exc
+            raise
+        finally:
+            if recovery is not None and not restore_failed:
+                for file in recovery.iterdir():
+                    file.unlink()
+                recovery.rmdir()
+
+
+def export_products(model: TrackModel, output_dir: Path, metadata: dict, *, track_id=None,
+                    formats=FORMATS) -> dict:
+    """Build any combination of project, AC ZIP, mesh OBJ and editable FBX."""
+    if isinstance(formats, str):
+        formats = (formats,)
+    requested = tuple(dict.fromkeys(formats))
+    if not requested or any(fmt not in FORMATS for fmt in requested):
+        raise ValueError("Choose one or more of these output formats: " + ", ".join(FORMATS))
+    model_record = _model_record(model)
+    _read_model(model_record)
+    metadata_data = _json_bytes(_metadata_object(metadata), pretty=True)
+    _check_size(_METADATA_ENTRY, len(metadata_data))
+    attribution_text = _attribution(model, metadata)
+    content_id = _track_id(model.name, track_id)
+    directory = Path(output_dir).resolve()
+    directory.mkdir(parents=True, exist_ok=True)
+    result = {"track_id": content_id, "skipped": {}}
+    files = []
+    with tempfile.TemporaryDirectory(prefix=".trackbench-", dir=directory) as temp:
+        stage = Path(temp)
+        for fmt in requested:
+            if fmt == "project":
+                file = stage / f"{content_id}.twproj"
+                details = _save_project(model_record, metadata_data, file)
+            elif fmt == "ac":
+                if not model.centerline or not any(m.material == "road" and m.triangles for m in model.meshes):
+                    result["skipped"][fmt] = "Assetto Corsa needs a driving route with road geometry"
+                    continue
+                file = stage / f"{content_id}.zip"
+                details = export_ac(model, file, content_id, layouts=_drive_layouts(model, metadata))
+                prefix = f"content/tracks/{content_id}/"
+                with zipfile.ZipFile(file, "a") as package:
+                    _zip_write(package, prefix + "DATA_SOURCES.json", metadata_data)
+                    _zip_write(package, prefix + "ATTRIBUTION.txt", attribution_text.encode("utf-8"))
+            elif fmt == "obj":
+                file = stage / f"{content_id}.obj"
+                details = export_obj(model, file)
+            else:
+                file = stage / f"{content_id}.fbx"
+                details = export_fbx(model, file)
+            result[fmt] = {**details, "path": str(directory / file.name)}
+            files.append(file)
+        metadata_file = stage / f"{content_id}.sources.json"
+        attribution_file = stage / f"{content_id}.attribution.txt"
+        metadata_file.write_bytes(metadata_data)
+        attribution_file.write_text(attribution_text, encoding="utf-8", newline="\n")
+        result["metadata"] = {
+            "path": str(directory / metadata_file.name),
+            "attribution_path": str(directory / attribution_file.name),
+        }
+        files.extend((metadata_file, attribution_file))
+        _publish(files, directory)
+    return result

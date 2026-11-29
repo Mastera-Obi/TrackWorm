@@ -1,0 +1,92 @@
+# 赛道工作台 0.3.0-beta.1
+
+在地图上搜索地点、点选 A/B 或框选一片区域，一键生成 Assetto Corsa 赛道、可编辑的道路和山体。可选择是否生成植被、路侧护栏、步道和地形。
+
+## Windows 程序与安装
+
+- 双击 `TrackWorkbench-0.3.0-beta.1.exe` 打开地图。Windows x64 程序内置 Python、地图前端资源和梧桐山样区。在有 WebView2 的 Windows 上使用独立窗口，有 Edge 或 Chrome 也可以运行。
+- `TrackWorkbench-0.3.0-beta.1-Setup.exe` 安装到当前用户的应用目录。使用开始菜单打开或卸载。
+- `--core --help` 查看地图后端命令，`--classic` 打开旧版离线路线编辑器，`--licenses` 查看许可。
+
+重建可执行程序使用 Python 3.12 x64、Windows .NET Framework 编译器与固定版本的 WebView2 SDK。安装 `requirements-build.txt` 后执行 `scripts/build-windows.ps1 -Python .\.venv\Scripts\python.exe`。脚本自动下载并校验窗口 SDK。追加 `-InstallerCompiler <ISCC.exe 路径>` 可用 Inno Setup 6.7.0 同时构建安装程序。`scripts/package-source.py` 可重建完整源码 ZIP，分发包已含 GEOS 和 Leaflet 上游源码。
+
+## 从地图直接生成
+
+1. **选路线。** 在地图上依次点击起点和终点，也可在左侧输入地名或 WGS 84 纬度、经度。点选候选后可拖动 A/B 标记微调。选择「独立计算返程」可生成双布局。
+2. **选范围。** 切换「区域路网」，在地图上按住拖出矩形。拖动角点继续调整，也可在左侧编辑四个边界。框内的机动车道和选中的步道按边界裁切。「纯地形」只生成山体及选中的植被。
+3. **选模型内容。** 「生成植被」按地形面和路面净空摆放树干、树冠。「生成路侧护栏」沿机动车道路两侧布置，在交叉口留出道路，跳过地下道路。两项默认关闭，均属于规则生成的物件。展开「构建参数」可修改路宽、道路采样、地形采样及工程名。
+4. **生成与导出。** 点击「生成赛道」或「生成地形」。后台处理期间可以返回地图继续操作。结果页有可旋转缩放的 3D 模型、道路纵剖面、导出文件与打开目录入口。含可驾驶路线的工程会生成 AC 赛道 ZIP。默认输出位于「文档」下的 `TrackWorkbench/Projects`，每个任务单独保存。
+
+深圳梧桐山随包内置 232 条 OSM 道路、同区高程格网和地形晕渲，可断网试跑。平移到其他地区会按当前视口请求在线底图。用户提交地名时先查本地数据，再调用 Photon。选点或框选后通过 Overpass 查路网，通过 Mapzen Terrain Tiles 获取高程。在线方式无需地图密钥，需要网络和数据服务可用；公共 Overpass 的单次建模范围有面积限制，较大区域可导入本地 OSM。地图提供地形晕渲和 OSM 标准底图。
+
+打开「导入文件」可导入自己的 GPX、KML、GeoJSON、CSV、旧工程或 `.twproj`。局部 OSM 和 HGT 可用于本次地图会话。独立高程文件名保留标准经纬度名称，例如 `N22E114.hgt`。服务高级设置支持通过 `TRACKBENCH_TILE_URL`、`TRACKBENCH_PHOTON`、`TRACKBENCH_OVERPASS` 指定兼容服务；前两项填 `off` 可分别关闭外部底图和地点查询。对交互界面开发可用 `python launch.py --studio-server` 并打开终端显示的本机网址。
+
+## Windows 快速试跑
+
+需要 Python 3.12 或更新版本。双击 `run-core.cmd`，首次安装开源几何依赖，随后用自带的合成 OSM 和 HGT 样例生成 `demo-build`。样例包含一条单行去程和另一条返程。生成后可以查看 `.twproj`、AC 赛道 ZIP、OBJ、FBX 与来源记录。
+
+也可以在 PowerShell 运行下列命令。首次安装依赖需要网络。
+
+~~~powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-core.txt
+$py = '.\.venv\Scripts\python.exe'
+& $py -m trackbench.backend --help
+& $py -m unittest discover -s tests -v
+~~~
+
+## 地名、路线与框选
+
+~~~powershell
+$box = '22.5605,114.1708,22.5745,114.1932'
+.\run-core.cmd search '莲馨家园总站' --bounds $box
+.\run-core.cmd search 'Panshan Road' --bounds $box
+.\run-core.cmd plan --start '莲馨家园总站' --end '22.5650853,114.1709102' --bounds $box --return
+.\run-core.cmd route --start '莲馨家园总站' --end '22.5650853,114.1709102' --bounds $box --return --id tw_wutong --output out\wutong
+.\run-core.cmd area --bounds '22.568,114.188,22.5735,114.192' --all-ways --id tw_network --output out\network
+.\run-core.cmd terrain --bounds '22.568,114.188,22.5735,114.192' --id tw_terrain --output out\terrain
+~~~
+
+- 地点可用名称或 `纬度,经度`。同名结果先用 `search` 查点，再传坐标，或用 `--start-match` 和 `--end-match` 选序号。返回的 GeoJSON 同时记录实际吸附道路和地点的偏移量。
+- `route` 按机动车路网查去程。加 `--return` 时独立计算返程，AC 安装包提供 **A → B** 和 **B → A** 两个练习布局，共用道路与地形。路线按距离选择，遵守已有单行标注与简单经一个节点的转向限制。时段规则、经多段道路的转向限制和实时交通暂未纳入。
+- `area` 裁切矩形内的道路。命令行默认生成机动车道路，`--all-ways` 也包括 OSM 标注的步道、骑行道和小径。地面层合并交叉口并与地形共边，桥梁和隧道按 OSM 层级近似调整。道路模式可加 `--guardrails`，道路和纯地形都可加 `--vegetation`。
+- `terrain` 只读高程，不查路网。纯地形可导出工程、OBJ 和 FBX。道路模式支持 `--roads-only`，路面高程仍从 DEM 读取。使用 `--terrain-step`、`--road-step`、`--road-width` 和 `--side-blend` 调整网格。A/B 模式还可调纵断面平滑距离和限坡。
+- `--osm local.osm --dem N22E114.hgt` 使用本地数据，也支持带几何或节点引用的 Overpass JSON。可重复传入 HGT。在线 DEM 缓存有瓦片 SHA-256。缺测会提示需要补齐的数据坐标。
+
+默认在线读取小范围的 [Overpass](https://dev.overpass-api.de/overpass-doc/en/preface/commons.html) 和 [AWS Mapzen Terrain Tiles](https://registry.opendata.aws/terrain-tiles/)。高程表示地形表面，山体按遥感及补充数据建模。具体来源和精度随地区变化。生成材质是程序纹理。桥面、路面精测高程、影像贴图和游戏 AI 线路需在后续制作。 [DEM 来源和署名](https://github.com/tilezen/joerd/blob/master/docs/data-sources.md)
+
+范围内的名称优先从 OSM 数据查找。可显式配置自建或获准使用的 Nominatim 兼容服务，例如 `--geocoder http://127.0.0.1:8080/search`。每次由用户提交搜索，重复查询优先读缓存。公共 Nominatim 对整体流量、署名和预填建议均有使用要求。 [Nominatim 使用规则](https://operations.osmfoundation.org/policies/nominatim/)
+
+## 打包与二次转换
+
+- AC ZIP 内为 `content/tracks/<ID>`，可在游戏目录解压后用单车 Practice 验证。原生 KN5 由程序直接写出。
+- `.twproj` 是带清单及 SHA-256 的独立工程，保存全量网格、路线、来源和双向布局。下次转换可以完全离线。OBJ 和 FBX 坐标均以米计。
+- 编辑原 FBX 时保留对象名称、材质分类、尺寸和坐标原点。使用本机 Blender 导入修改后的 FBX，附带原工程保留路线、来源和出生点。任意第三方 FBX 与改变赛道中心线的重建属于另一个工作流。
+
+~~~powershell
+.\run-core.cmd convert out\wutong\tw_wutong.twproj --id tw_wutong --output out\rebuild
+.\run-core.cmd convert edited.fbx --template out\wutong\tw_wutong.twproj --blender 'C:\Program Files\Blender Foundation\Blender 4.5\blender.exe' --id tw_wutong_edit --output out\edited
+.\run-core.cmd import-route own-route.gpx --output out\gpx
+~~~
+
+## 本机地图接口
+
+~~~powershell
+.\run-core.cmd serve --output out\jobs
+~~~
+
+服务监听 `http://127.0.0.1:8765`。`GET /health` 查看版本。以下接口接收 UTF-8 JSON。
+
+| 接口 | 请求示例 | 返回 |
+| --- | --- | --- |
+| `POST /api/search` | `{"query":"莲馨家园总站","bounds":[22.5605,114.1708,22.5745,114.1932]}` | 地名候选和坐标 |
+| `POST /api/route` | `{"start":[22.5682958,114.1773556],"end":[22.5650853,114.1709102],"roundtrip":true}` | 路线 GeoJSON、场景范围和里程 |
+| `POST /api/build` | `{"mode":"area","bounds":[22.568,114.188,22.5735,114.192],"road_scope":"all","formats":["project","ac"]}` | 工程统计、署名与生成文件路径 |
+
+`mode` 还可为 `route`、`roundtrip` 或 `terrain`。地图坐标顺序为纬度、经度，矩形为南、西、北、东。GeoJSON 坐标按规范使用经度、纬度。请求可传 `settings` 对象指定网格参数。数据服务地址和本地输入路径由启动参数指定，构建产物写入指定目录下的独立任务文件夹。
+
+## 完整源码与许可
+
+原创应用代码及原创样例采用 **PolyForm Noncommercial 1.0.0**。这是一种限制商业用途的源码可用许可。分发时保留 `LICENSE` 和 `NOTICE`。依赖及输入数据沿用各自的许可。 [PolyForm 许可全文](https://polyformproject.org/licenses/noncommercial/1.0.0) · [OSI 开源定义](https://opensource.org/osd)
+
+OSM 数据按 ODbL 授权。导出附 OSM 和 DEM 来源记录，地图数据的授权沿用各自提供方的条件。 [OpenStreetMap 许可与署名](https://www.openstreetmap.org/copyright)

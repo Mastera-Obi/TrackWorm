@@ -1,0 +1,1 @@
+"""Desktop map workspace."""

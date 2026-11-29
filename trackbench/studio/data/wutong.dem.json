@@ -1,0 +1,100 @@
+{
+  "format": "interpolated Terrarium grid, little-endian int16 decimetres",
+  "elevation_units": "m",
+  "projection": "EPSG:3857",
+  "endpoint_host": "elevation-tiles-prod.s3.amazonaws.com",
+  "zoom": 15,
+  "bounds_wgs84": [
+    22.55435938030048,
+    114.1641881889323,
+    22.580640619699523,
+    114.1998118110677
+  ],
+  "tiles": [
+    {
+      "z": 15,
+      "x": 26775,
+      "y": 14273,
+      "sha256": "2ba6cda724128905e7e37d0ee7081a0225c08e1e4ae1fc252527c6f7c867b2c4"
+    },
+    {
+      "z": 15,
+      "x": 26776,
+      "y": 14273,
+      "sha256": "510b61f34736147c2376e843caf34c653179e62a28edb8870ba2009cef862733"
+    },
+    {
+      "z": 15,
+      "x": 26777,
+      "y": 14273,
+      "sha256": "843d93beefb3c763deb9f214f360e3be6520debd02cb4988a8d4887926634fa4"
+    },
+    {
+      "z": 15,
+      "x": 26778,
+      "y": 14273,
+      "sha256": "466f9740957437bf61d29673a13bb8081659245aa6b1d6831a046d0958231eab"
+    },
+    {
+      "z": 15,
+      "x": 26775,
+      "y": 14274,
+      "sha256": "a2a50bbf8bb8e5465ad793217d408c629be303bd124bd36befdaa49d89d47be5"
+    },
+    {
+      "z": 15,
+      "x": 26776,
+      "y": 14274,
+      "sha256": "e8d5dee7f3734167b2a4c24f8dc593a440160fd209e43272067bac8954fff7b7"
+    },
+    {
+      "z": 15,
+      "x": 26777,
+      "y": 14274,
+      "sha256": "1b871daf8a2bff5dddcc7d9e40373c4b723b7e3df203691f4571f7d726fc9cd9"
+    },
+    {
+      "z": 15,
+      "x": 26778,
+      "y": 14274,
+      "sha256": "259682c3cde016b0c06e6a9c0e476d3e606788315b59730ff8da6aecc0b968bd"
+    },
+    {
+      "z": 15,
+      "x": 26775,
+      "y": 14275,
+      "sha256": "30e856fe132c0dcd49870e3843a91f44f9894bf531751e8d793525e5e691099d"
+    },
+    {
+      "z": 15,
+      "x": 26776,
+      "y": 14275,
+      "sha256": "89e031ce2ee96d664e865ea42f540c6f17d5ddba5abf3efe6b551c3f918b79cb"
+    },
+    {
+      "z": 15,
+      "x": 26777,
+      "y": 14275,
+      "sha256": "78f3f770d095da8aeed44cc68b12bd5570d4d0c005ab0c497ff95c4b1fb61d4f"
+    },
+    {
+      "z": 15,
+      "x": 26778,
+      "y": 14275,
+      "sha256": "21705aba1d7a473bd008e5689902dca6bb2904b80e6b244fb6e1ba3b7f7bda8d"
+    }
+  ],
+  "dataset_url": "https://registry.opendata.aws/terrain-tiles/",
+  "data_sources_url": "https://github.com/tilezen/joerd/blob/master/docs/data-sources.md",
+  "attribution_url": "https://github.com/tilezen/joerd/blob/master/docs/attribution.md",
+  "attribution": "Mapzen Terrain Tiles. Global SRTM and GMTED2010 data courtesy of the U.S. Geological Survey and ETOPO1 data from NOAA. See the attribution link for regional credits.",
+  "rows": 173,
+  "cols": 221,
+  "grid_bounds_wgs84": [
+    22.55435938030048,
+    114.1641881889323,
+    22.580640619699523,
+    114.1998118110677
+  ],
+  "grid_sha256": "a10e140cccf934a54a3591655b0cb7fa9d60d22019f1c1034e3445f0ff967cfe"
+}

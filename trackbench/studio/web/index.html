@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>TrackWorkbench · 赛道工作台</title>
+  <link rel="stylesheet" href="/assets/vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="/assets/app.css">
+  <script defer src="/assets/vendor/leaflet/leaflet.js"></script>
+  <script type="module" src="/assets/app.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="brand"><svg class="brand-mark" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="9" fill="#d4f598"/><g fill="none" stroke="#20352a" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5"><path d="m5 25 9-15 6 11 4-8 7 12"/><path d="m11 25 4-6 4 6h6"/></g></svg><div><strong>TrackWorkbench</strong><small>赛道工作台</small></div></div>
+    <nav class="pages" aria-label="工作区">
+      <button id="map-tab" class="page-tab active" aria-current="page"><i data-i="map"></i>地图编辑</button>
+      <button id="results-tab" class="page-tab"><i data-i="box"></i>构建结果 <span id="job-count">0</span></button>
+    </nav>
+    <div class="mast-actions">
+      <span class="connection"><b id="service-dot"></b><span id="service-state">连接中</span></span>
+      <button id="import-btn" class="import-btn"><i data-i="import"></i>导入文件</button>
+      <input id="import-file" type="file" accept=".gpx,.kml,.geojson,.json,.csv,.twproj,.osm,.hgt" hidden>
+    </div>
+  </header>
+  <main class="workspace">
+    <aside class="inspector" aria-label="建模参数">
+      <div class="inspector-scroll">
+        <div class="panel-intro"><h1>地图建模</h1></div>
+        <section aria-labelledby="mode-title" class="mode-section">
+          <h2 id="mode-title">生成模式</h2>
+          <div id="modes" class="mode-grid" role="group" aria-label="生成模式">
+            <button class="mode active" data-mode="route" aria-pressed="true"><i data-i="route"></i><span>A/B 路线</span></button>
+            <button class="mode" data-mode="area" aria-pressed="false"><i data-i="area"></i><span>区域路网</span></button>
+            <button class="mode" data-mode="terrain" aria-pressed="false"><i data-i="mountain"></i><span>纯地形</span></button>
+          </div>
+        </section>
+        <section id="route-fields" class="form-section">
+          <div class="section-head"><h2>路线端点</h2><button class="text-btn" id="sample-route"><i data-i="wand"></i>使用样例</button></div>
+          <div class="points">
+            <div class="point-row"><button id="pick-a" class="point-letter start" aria-label="在地图上选取起点 A" title="在地图上选取起点 A">A</button><form class="point-form" id="form-a"><label for="input-a">起点</label><div class="point-input"><input id="input-a" type="text" placeholder="点选地图或输入地点、坐标" autocomplete="off"><button id="find-a" aria-label="搜索起点" title="搜索起点"><i data-i="search"></i></button></div></form></div>
+            <div class="point-row"><button id="pick-b" class="point-letter end" aria-label="在地图上选取终点 B" title="在地图上选取终点 B">B</button><form class="point-form" id="form-b"><label for="input-b">终点</label><div class="point-input"><input id="input-b" type="text" placeholder="点选地图或输入地点、坐标" autocomplete="off"><button id="find-b" aria-label="搜索终点" title="搜索终点"><i data-i="search"></i></button></div></form></div>
+          </div>
+          <div class="route-tools"><label class="switch-label"><input id="roundtrip" type="checkbox"><span class="switch"></span>独立计算返程</label><button id="swap-points" class="text-btn" title="交换起终点"><i data-i="swap"></i>互换</button></div>
+          <div id="route-feedback" class="field-feedback" role="status" hidden></div>
+          <button id="retry-route" class="text-btn" hidden><i data-i="refresh"></i>重试路线预览</button>
+          <div id="point-search" class="search-results inset" hidden></div>
+        </section>
+        <section id="area-fields" class="form-section" hidden>
+          <div class="section-head"><h2>地理范围</h2><button id="sample-area" class="text-btn"><i data-i="wand"></i>使用样例</button></div>
+          <button id="draw-bounds" class="outline-btn full"><i data-i="area"></i><span>在地图上框选</span></button>
+          <div id="bounds-summary" class="bounds-summary">尚未选定范围</div>
+          <details id="bounds-details"><summary>编辑边界坐标<i data-i="chevron"></i></summary>
+            <form id="bounds-form"><div class="bounds-inputs">
+              <label>南界纬度<input id="bound-s" placeholder="南边界" required type="number" step="any" min="-85" max="85"></label><label>西界经度<input id="bound-w" placeholder="西边界" required type="number" step="any" min="-180" max="180"></label>
+              <label>北界纬度<input id="bound-n" placeholder="北边界" required type="number" step="any" min="-85" max="85"></label><label>东界经度<input id="bound-e" placeholder="东边界" required type="number" step="any" min="-180" max="180"></label>
+            </div><button class="small-btn">应用坐标</button></form>
+          </details>
+        </section>
+        <section class="form-section geometry">
+          <h2>模型内容</h2>
+          <div class="setting-row"><span><i data-i="mountain"></i>包含山体地形</span><label class="switch-label"><input id="include-terrain" type="checkbox" checked aria-label="包含山体地形"><span class="switch"></span></label></div>
+          <div id="paths-row" class="setting-row" hidden><span><i data-i="paths"></i>包含步道与小径</span><label class="switch-label"><input id="include-paths" type="checkbox" checked aria-label="包含步道与小径"><span class="switch"></span></label></div>
+          <div class="generated-features" role="group" aria-label="按规则生成场景设施"><small>按规则布置</small><div><label><input id="vegetation" type="checkbox">生成植被</label><label id="guardrails-row"><input id="guardrails" type="checkbox">生成路侧护栏</label></div></div>
+          <details id="advanced"><summary><span><i data-i="settings"></i>构建参数</span><i data-i="chevron"></i></summary>
+            <div class="advanced-inputs"><label>工程名称<input id="project-name" type="text" maxlength="160" placeholder="按模式自动命名"></label><div class="number-grid">
+              <label class="road-param">道路宽度 m<input id="road-width" type="number" min="0.1" step="any" placeholder="自动"></label><label class="road-param">道路采样 m<input id="road-spacing" type="number" min="1" step="any" value="3"></label><label>地形采样 m<input id="terrain-spacing" type="number" min="1" step="any" value="24"></label>
+            </div></div>
+          </details>
+        </section>
+      </div>
+      <div class="build-footer"><div class="formats-line"><span>输出格式</span><strong id="format-hint">AC ZIP · OBJ · FBX · TWPROJ</strong></div><button id="build-btn" class="build-btn"><i data-i="build"></i><span>生成赛道</span><i data-i="arrow"></i></button><div id="build-message" class="field-feedback" role="status" hidden></div></div>
+    </aside>
+    <section id="map-view" class="map-workspace" aria-label="地图工作区">
+      <div id="map" aria-label="可交互道路地图" tabindex="0"></div>
+      <div class="map-overlay map-top">
+        <div class="map-search-wrap"><form id="map-search-form" class="map-search"><i data-i="search"></i><input id="map-query" type="text" autocomplete="off" aria-label="搜索地图地名或经纬度" placeholder="搜索地名或经纬度"><button type="submit" aria-label="搜索地图" title="搜索地图"><i data-i="enter"></i></button></form><div id="map-search-results" class="search-results floating" hidden></div></div>
+        <div class="mode-chip"><i data-i="layers"></i><span id="map-mode">A/B 路线</span></div>
+      </div>
+      <div class="map-toolbar map-overlay" aria-label="地图工具">
+        <button id="pan-tool" aria-label="平移地图" title="平移地图"><i data-i="hand"></i></button>
+        <button id="select-tool" aria-label="地图选点或框选" title="地图选点或框选"><i data-i="pin"></i></button>
+        <hr><button id="fit-view" aria-label="定位到当前选区或样区" title="定位到当前选区或样区"><i data-i="focus"></i></button>
+        <button id="layers-toggle" aria-label="地图图层" aria-expanded="false" title="地图图层"><i data-i="layers"></i></button>
+        <hr><button id="zoom-in" aria-label="放大地图" title="放大地图"><i data-i="plus"></i></button><button id="zoom-out" aria-label="缩小地图" title="缩小地图"><i data-i="minus"></i></button>
+      </div>
+      <div id="layer-panel" class="map-overlay popover" hidden><strong>地图图层</strong><label><input type="radio" name="basemap" id="base-relief" checked>样区地形晕渲</label><label><input type="radio" name="basemap" id="base-osm">在线标准地图</label><hr><label><input id="layer-roads" type="checkbox" checked>本地道路叠加</label><label><input id="layer-labels" type="checkbox" checked>本地地名与路名</label></div>
+      <div id="map-instruction" class="map-overlay map-instruction"><span class="instruction-icon"><i data-i="cursor"></i></span><span id="instruction-text">单击地图设置起点 A</span></div>
+      <div id="map-status" class="map-status"><span class="map-status-primary"><i data-i="database"></i><span id="source-name">正在读取地图</span></span><span id="cursor-coords">WGS 84</span><span id="zoom-level"></span></div>
+    </section>
+    <section id="results-view" aria-label="构建结果" hidden>
+      <div class="result-header"><h1>构建结果</h1><button id="back-to-map" class="outline-btn"><i data-i="map"></i>返回地图</button></div>
+      <div id="empty-results" class="empty-results"><i data-i="box"></i><h2>尚无构建结果</h2><p>回到地图选定路线或范围，即可生成赛道或地形。</p></div>
+      <div id="result-detail" hidden>
+        <div class="result-heading"><div><h2 id="job-name"></h2><div class="job-state"><b id="job-indicator"></b><span id="job-stage" role="status"></span></div></div><select id="job-select" aria-label="切换构建任务"></select></div>
+        <div class="viewer-wrap"><canvas id="preview-canvas" aria-label="三维模型预览"></canvas><div class="viewer-label"><i data-i="box"></i>三维预览</div><button id="reset-view" aria-label="复位三维视角" title="复位三维视角" hidden><i data-i="focus"></i></button><div id="viewer-message" class="viewer-message" role="status"></div></div>
+        <div id="scene-stats" class="scene-stats" hidden></div>
+        <div id="profile-panel" class="profile-panel" hidden><div><h2>路线纵剖面</h2><span id="profile-range"></span></div><svg viewBox="0 0 1000 68" preserveAspectRatio="none" role="img" aria-label="路线距离与高程纵剖面"><polygon id="profile-fill" fill="#dfead5"/><polyline id="profile-line" fill="none" stroke="#52865d" stroke-width="1.7" vector-effect="non-scaling-stroke"/></svg></div>
+        <div class="output-head"><h2>导出文件</h2><button id="open-folder" class="text-btn" hidden><i data-i="folder"></i>打开输出文件夹</button></div>
+        <div id="files" class="files"></div>
+      </div>
+    </section>
+  </main>
+  <div id="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

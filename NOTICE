@@ -1,0 +1,16 @@
+Required Notice: Copyright 2026 Track Workbench contributors.
+
+The original project source and assets are provided under the PolyForm
+Noncommercial License 1.0.0. See LICENSE.
+
+The Assetto Corsa KN5 format was checked against the independent, public AcTools
+format implementation at https://github.com/gro-ove/actools/tree/master/AcTools/Kn5File.
+The project contains its own encoder. Assetto Corsa is a trademark of its
+respective owner. No copies of the game, proprietary editor or commercial
+converter are included.
+
+The included Wutong street data is © OpenStreetMap contributors and distributed
+under ODbL 1.0. The bundled terrain grid and shaded relief derive from Mapzen
+Terrain Tiles. Source tile hashes, upstream attribution and data-source links
+are included in trackbench/studio/data/wutong.dem.json. Leaflet and the WebView2
+SDK components retain their respective licenses in windows/licenses.

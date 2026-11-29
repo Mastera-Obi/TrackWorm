@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Track Workbench original sample">
+  <node id="1" lat="40.0100" lon="10.0085"><tag k="name" v="Quarry Gate"/></node>
+  <node id="2" lat="40.0102" lon="10.0103"/>
+  <node id="3" lat="40.0105" lon="10.0120"><tag k="name" v="Hill View"/></node>
+  <node id="4" lat="40.0117" lon="10.0122"/>
+  <node id="5" lat="40.0121" lon="10.0102"/>
+  <node id="6" lat="40.0113" lon="10.0086"/>
+  <way id="101"><nd ref="1"/><nd ref="2"/><nd ref="3"/>
+    <tag k="name" v="Lower Hill Road"/><tag k="highway" v="residential"/>
+    <tag k="oneway" v="yes"/><tag k="width" v="6.5"/>
+  </way>
+  <way id="102"><nd ref="3"/><nd ref="4"/><nd ref="5"/><nd ref="6"/><nd ref="1"/>
+    <tag k="name" v="Upper Hill Road"/><tag k="highway" v="tertiary"/>
+    <tag k="oneway" v="yes"/><tag k="width" v="7.5"/>
+  </way>
+</osm>
