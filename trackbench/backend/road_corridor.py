@@ -2,18 +2,20 @@
 
 from collections import defaultdict
 from dataclasses import replace
-from math import atan2, ceil, copysign, cos, hypot, radians, sin, tan
+from itertools import groupby
+from math import atan2, ceil, cos, hypot, radians
 
-from shapely import polygonize, get_parts
-from shapely.geometry import LineString, Point
+import numpy as np
+from shapely import polygonize, get_parts, get_coordinates, line_interpolate_point
+from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
 from .progress import checkpoint
-from .road_profile import ease, key
+from .road_profile import key
 
 
-def _bend(a, b, c, width, extent):
-    """Circular fillet tangent to both approaches; constrain its offset to the lane."""
+def _bend(a, b, c, width, extent, pinned=False):
+    """Ease curvature in and out over both approaches, bounded by actual road clearance."""
     ux, uz = b[0]-a[0], b[1]-a[1]
     vx, vz = c[0]-b[0], c[1]-b[1]
     first, second = hypot(ux, uz), hypot(vx, vz)
@@ -21,25 +23,48 @@ def _bend(a, b, c, width, extent):
         return (b,)
     ux, uz, vx, vz = ux/first, uz/first, vx/second, vz/second
     angle = atan2(ux*vz-uz*vx, ux*vx+uz*vz)
-    if abs(angle) < radians(3) or abs(angle) > radians(176):
+    if abs(angle) < radians(.25) or abs(angle) > radians(179.5):
         return (b,)
-    half = abs(angle)/2
-    # Inferred boulevard widths must not pull the chosen route several lanes away from its OSM axis.
-    lateral_limit = min(3.1, max(.8, .44*width))
-    trim = min(.44*first, .44*second, 24., max(5., 1.8*width)*tan(half), lateral_limit/tan(half/2))
-    # An even number lets two neighbouring OSM ways share the exact middle station.
-    steps = 2*max(1, ceil(abs(angle)/radians(12)))
-    sign = copysign(1, angle)
+    # Curvature ramps linearly into a constant-radius arc, then back to zero.
+    # Distributing the turn in metres avoids concentrating most of the heading
+    # change at the apex of a spline between sparse OSM nodes.
+    approach = min(.48*first, .48*second, 65.)
+    transition = .16
+    count = 2*max(2, ceil(abs(angle)/(2*radians(3)*(1-transition))), ceil(approach/3.5))
+    def unit_curve(count):
+        t = (np.arange(count)+.5)/count
+        heading = np.where(t<transition, t*t/(2*transition),
+                           np.where(t>1-transition, 1-transition-(1-t)**2/(2*transition),
+                                    t-transition/2)) * (angle/(1-transition))
+        travel = np.cumsum(np.column_stack((np.cos(heading),np.sin(heading))),axis=0)
+        travel *= 2*cos(angle/2)/hypot(*travel[-1])
+        shape = np.vstack(([0.,0.],travel))
+        shape[:,0] -= 1.
+        mid = shape[count//2].copy()
+        if pinned:
+            u = np.linspace(0.,1.,count+1)
+            shape -= ((4*u*(1-u))**3)[:,None]*mid
+        return shape, hypot(*mid)
+    shape, deviation = unit_curve(count)
+    if pinned:
+        vectors=np.diff(shape,axis=0)
+        bearings=np.unwrap(np.arctan2(vectors[:,1],vectors[:,0]))
+        largest=np.max(np.abs(np.diff(bearings)))
+        if largest>radians(3.5):
+            count=min(960,2*ceil(.5*count*largest/radians(3.3)))
+            shape,deviation=unit_curve(count)
+    # Keep the normal displacement at an unmeasured bend within one lane.
+    tolerance = min(3.1, max(1.0, .60*width))
+    trim = min(approach, tolerance/max(deviation,1.e-9))
+    offsets=shape @ np.array(((ux,uz),(-uz,ux)))
     for _ in range(7):
-        radius = trim/tan(half)
-        x, z = b[0]-trim*ux, b[1]-trim*uz
-        cx, cz = x-sign*uz*radius, z+sign*ux*radius
-        rx, rz = x-cx, z-cz
-        arc = [(cx+rx*cos(angle*j/steps)-rz*sin(angle*j/steps),
-                cz+rx*sin(angle*j/steps)+rz*cos(angle*j/steps)) for j in range(steps+1)]
-        arc[0], arc[-1] = (x, z), (b[0]+trim*vx, b[1]+trim*vz)
+        arc=offsets*trim+b
+        arc[0]=(b[0]-trim*ux,b[1]-trim*uz)
+        arc[-1]=(b[0]+trim*vx,b[1]+trim*vz)
+        if pinned:
+            arc[count//2]=b
         if extent is None or extent.covers(LineString(arc)):
-            return tuple(arc)
+            return tuple(map(tuple,arc.tolist()))
         trim *= .5
     return (b,)
 
@@ -49,8 +74,10 @@ def rounded_alignments(roads, *, extent=None, protected=()):
     fixed = {key(p) for p in protected}
     neighbours = defaultdict(set)
     sizes = {}
-    for road in roads:
-        points = [key(p) for p in road.line.coords]
+    # Splitting an OSM way at an existing vertex can leave two coordinates
+    # a few nanometres apart. They represent one bend, in either direction.
+    chains = [[p for p,_ in groupby(map(key, road.line.coords))] for road in roads]
+    for road, points in zip(roads, chains):
         for a, b in zip(points, points[1:]):
             if a != b:
                 neighbours[a].add(b)
@@ -59,12 +86,11 @@ def rounded_alignments(roads, *, extent=None, protected=()):
             sizes[p] = min(sizes.get(p, road.width), road.width)
     curves = {}
     for p, adj in neighbours.items():
-        if len(adj) == 2 and p not in fixed:
+        if len(adj) == 2:
             a, c = sorted(adj)
-            curves[p] = (a, c, _bend(a, p, c, sizes[p], extent))
+            curves[p] = (a, c, _bend(a, p, c, sizes[p], extent, p in fixed))
     result = []
-    for road in roads:
-        points = [key(p) for p in road.line.coords]
+    for road, points in zip(roads, chains):
         ring = road.line.is_ring
         line = []
         for i, p in enumerate(points):
@@ -88,38 +114,52 @@ def rounded_alignments(roads, *, extent=None, protected=()):
     return result
 
 
-def footprints(roads, progress=None):
+def endpoint_widths(roads):
     neighbors = defaultdict(dict)
     for road in roads:
         for p in (road.line.coords[0], road.line.coords[-1]):
             neighbors[key(p)][road.line.normalize().wkb] = road.width
+    return {p:sum(ends.values())/len(ends) for p,ends in neighbors.items()}
+
+
+def width_stations(line,width,ends):
+    """Paired edges and paint share exactly the same width through a way boundary."""
+    length=line.length
+    taper=min(length/2,max(12.,max(abs(w-width) for w in ends)*4))
+    coords=np.asarray(line.coords)
+    stations=np.unique(np.r_[np.clip(np.r_[0.,np.cumsum(np.linalg.norm(np.diff(coords,axis=0),axis=1))],0.,length),
+                             np.linspace(0,taper,max(3,ceil(taper/1.5)+1)),
+                             length-np.linspace(0,taper,max(3,ceil(taper/1.5)+1))])
+    center=get_coordinates(line_interpolate_point(line,stations))
+    before=get_coordinates(line_interpolate_point(line,np.maximum(0.,stations-.12)))
+    after=get_coordinates(line_interpolate_point(line,np.minimum(length,stations+.12)))
+    vectors=after-before
+    normals=np.column_stack((-vectors[:,1],vectors[:,0]))/np.maximum(1.e-9,np.linalg.norm(vectors,axis=1))[:,None]
+    weights=np.clip(np.stack((stations,length-stations))/taper,0.,1.)
+    weights=1-weights*weights*(3-2*weights)
+    widths=width+(ends[0]-width)*weights[0]+(ends[1]-width)*weights[1]
+    return center,normals,widths
+
+
+def footprints(roads, progress=None):
+    neighbors=endpoint_widths(roads)
     result = []
     for road in roads:
         checkpoint(progress)
         line, width = road.line, road.width
-        ends = [sum(neighbors[key(p)].values()) / len(neighbors[key(p)])
-                for p in (line.coords[0], line.coords[-1])]
+        ends = [neighbors[key(p)] for p in (line.coords[0],line.coords[-1])]
         if all(abs(w-width) < .01 for w in ends):
             result.append(line.buffer(width/2, quad_segs=8))
             continue
-        # Adjacent OSM ways meet at a common width and taper back to their
-        # measured/estimated widths over a metric approach on either side.
-        taper = min(line.length/2, max(12., max(abs(w-width) for w in ends)*4))
-        stations = {line.length, *(j*taper/4 for j in range(5)),
-                    *(line.length-j*taper/4 for j in range(5))}
-        station = 0.
-        for a,b in zip(line.coords, list(line.coords)[1:]):
-            station += hypot(b[0]-a[0], b[1]-a[1])
-            stations.add(min(line.length, station))
-        last = None
-        strips = []
-        for s in sorted(stations):
-            local = width + (ends[0]-width)*(1-ease(s/taper)) + (ends[1]-width)*(1-ease((line.length-s)/taper))
-            disc = line.interpolate(s).buffer(local/2, quad_segs=8)
-            if last is not None:
-                strips.append(last.union(disc).convex_hull)
-            last = disc
-        result.append(unary_union(strips))
+        center,normals,widths=width_stations(line,width,ends)
+        left,right=center+normals*widths[:,None]/2,center-normals*widths[:,None]/2
+        outline=Polygon(np.concatenate((left,right[::-1])))
+        if not outline.is_valid:
+            # Extremely tight hairpins can fold the inner edge. Union local quads
+            # so only the overlapping inner shoulder is clipped.
+            outline=unary_union([Polygon([a,b,d,c]).buffer(0) for a,b,c,d in zip(left,left[1:],right,right[1:])])
+        result.append(unary_union([outline,Point(center[0]).buffer(ends[0]/2,quad_segs=12),
+                                   Point(center[-1]).buffer(ends[1]/2,quad_segs=12)]))
     return result
 
 
@@ -185,15 +225,17 @@ def cross_sections(mask, roads, broad_width, step, progress=None):
     return panels, unary_union(panels)
 
 
-def ground_cells(grid, hole, corridor, shoulder, blend, progress):
+def ground_cells(grid, hole, corridor, shoulder, blend, progress, *, drain=0.):
     from shapely.prepared import prep
     from .progress import update
 
     # Put vertices on both sides of the shoulder and across the cut/fill.
     # Simplifying only the outer contours leaves the pavement seam exact.
     distances = [shoulder]
+    if drain:
+        distances.extend((shoulder+drain/2, shoulder+drain))
     if blend:
-        distances.extend(shoulder + f*blend for f in (.24, .6, 1.))
+        distances.extend(shoulder + drain + f*blend for f in (.24, .6, 1.))
     outline = corridor.simplify(.12, preserve_topology=True)
     # The first ring is the edge of the level shoulder. Approximation here lets
     # cut/fill interpolate back into the level strip on the inside of a bend.

@@ -1,6 +1,8 @@
 """Same-origin desktop map service with asynchronous construction and file export."""
 
-from dataclasses import replace
+from collections import OrderedDict
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
 import json
@@ -19,7 +21,8 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from ..backend.map_backdrop import MapSnapshotStore
 from ..backend.pipeline import MODES, area_bounds, coordinates
-from ..backend.progress import checkpoint, section, update
+from ..backend.progress import BuildCancelled, Progress, checkpoint, section, update
+from ..backend.osm import RouteLegError
 from ..backend.products import FORMATS, export_products, load_project
 from ..backend.scene import SceneSettings
 from ..backend.selection import SelectionArea
@@ -28,7 +31,7 @@ from ..project import CLASSIC_FORMATS, load_project as load_legacy_project
 from ..route import load_height_tiles, load_route, looks_closed
 from . import assistant_api, project_api
 from .ac_link import ACLink
-from .catalog import Sources, height_paths
+from .catalog import Sources, height_paths, worker_backend
 from .jobs import JobResult, Jobs, RequestError
 from .planting import PlantEditorStore
 from .preview import elevation_profile, write_preview
@@ -76,11 +79,16 @@ def _scene_settings(value, mode):
                **{k:k for k in ("vegetation","guardrails","vegetation_density","vegetation_distribution",
                                 "road_profile","road_material","ground_material","max_grade","smoothing","side_blend",
                                 "drive_width_min","road_environment","road_markings","width_compensation","scenery_assets","asset_track",
-                                "terrain_coverage","corridor_threshold_km","corridor_radius_m")}}
+                                "terrain_coverage","corridor_threshold_km","corridor_radius_m","survey",
+                                "road_crown_pct","road_offset","drain_depth","drain_width","side_transition",
+                                "transverse_markings","session_type","layout_points")}}
     settings = {}
     for key, number in _fields(value, aliases).items():
+        if key in ("survey","layout_points","transverse_markings"):
+            settings[key] = number
+            continue
         if key in ("road_profile","road_material","ground_material","vegetation_distribution","terrain_coverage",
-                   "road_environment","road_markings","scenery_assets","asset_track"):
+                   "road_environment","road_markings","scenery_assets","asset_track","side_transition","session_type"):
             if not isinstance(number,str):
                 raise ValueError("请从选项中选择道路、材质和植被设置。")
             settings[key]=number
@@ -123,12 +131,30 @@ def _selection(request, mode):
     if method == "manual" and mode == "roundtrip":
         raise ValueError("自定义路线请使用单条 A/B 路线。")
     via = request.get("waypoints", [])
-    if not isinstance(via,list) or len(via)>64 or (via and (not has_start or method!="manual")):
-        raise ValueError("自定义路线支持按顺序指定最多 64 个途经点。")
+    if not isinstance(via,list) or len(via)>64 or (via and not has_start):
+        raise ValueError("选择起终点后可按顺序指定最多 64 个途经点。")
+    choice = request.get("route_choice", 0)
+    if type(choice) is not int or not 0 <= choice < 6 or (choice and (method != "navigation" or not has_start)):
+        raise ValueError("候选路线编号无效。")
     points = [_point_array(p) for p in (request["start"],*via,request["end"])] if has_start else []
     if area and not all(area.includes(p) for p in points):
         raise ValueError("起点、终点和途经点均须位于所选边界内。")
     return area, points, method, via
+
+
+@dataclass
+class _Preview:
+    revision: int
+    stop: Event | None
+    cancelled: bool = False
+
+
+def _preview_id(request):
+    client, revision = request.get("preview_client"), request.get("preview_revision")
+    if (not isinstance(client, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", client)
+            or type(revision) is not int or not 0 <= revision <= 2**53-1):
+        raise ValueError("路线预览标识或版本无效。")
+    return client, revision
 
 
 def _job_result(model, scene, exports, directory, progress):
@@ -194,9 +220,9 @@ def _import_model(path, name, height_uploads, progress):
     tiles = height_paths(route.points, height_uploads)
     checkpoint(progress)
     update(progress, 45, "正在生成道路和地形")
-    scene = {"road_profile": "legacy"} if legacy else {}
+    scene = {"road_profile": "legacy" if legacy else "terrain"}
     model = build_track(route, settings, load_height_tiles(tiles), progress=section(progress, 45, 100),
-                        flat=not legacy, elevation_info=scene)
+                        flat=False, elevation_info=scene)
     update(progress, 100, "已读取路线与高程")
     return model, {"imported_file": name, "imported_height_tiles": [tile.name for tile in tiles],
                    "scene": scene, "source": route.source, "elevation_source": model.elevation_source}
@@ -208,6 +234,26 @@ def _open_folder(directory):
     else:
         opener = "open" if sys.platform == "darwin" else "xdg-open"
         subprocess.Popen([opener, os.fspath(directory)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _build_map(inputs, mode, options, directory, progress):
+    backend = worker_backend(*inputs)
+    if options["settings"].scenery_assets == "auto":
+        backend.ac_root = ACLink(backend.cache_dir / "game-directory.json").root()
+    model, result = backend.build_with_model(mode, directory, **options, progress=section(progress, 0, 91))
+    return _job_result(model, result["scene"], result["outputs"], directory, progress)
+
+
+def _build_import(path, name, tile_paths, directory, progress):
+    model, metadata = _import_model(path, name, tile_paths, section(progress, 0, 43))
+    exports = export_products(model, directory, metadata, progress=section(progress, 43, 91))
+    inherited = metadata.get("scene")
+    scene = {**(inherited if isinstance(inherited, dict) else {}),
+             "mesh_faces": sum(len(mesh.triangles) for mesh in model.meshes),
+             "source": model.source, "elevation_source": model.elevation_source}
+    scene.setdefault("mode", "import")
+    scene.setdefault("route_lengths_m", [model.length] if model.centerline else [])
+    return _job_result(model, scene, exports, directory, progress)
 
 
 class _Studio:
@@ -222,7 +268,7 @@ class _Studio:
         self._upload_workspace = TemporaryDirectory(prefix="trackbench-studio-imports-")
         try:
             self.upload_dir = Path(self._upload_workspace.name).resolve()
-            self.jobs = Jobs(output)
+            self.jobs = Jobs(output, cache=cache)
             preferences_dir = cache.parent / "settings"
             preferences_dir.mkdir(parents=True, exist_ok=True)
             self.assistant = assistant_api.Assistant(self, preferences_dir)
@@ -232,12 +278,19 @@ class _Studio:
         self.uploads = BoundedSemaphore(1)
         self.closing = Event()
         self.route_preview = Lock()
+        self.preview_clients = OrderedDict()
+        self.preview_slots = BoundedSemaphore(4)
 
     def close(self):
         self.closing.set()
+        with self.route_preview:
+            for ticket in self.preview_clients.values():
+                if ticket.stop is not None:
+                    ticket.stop.set()
         self.ac.search.close()
         self.jobs.close()
         with self.uploads:
+            self.sources.close()
             self._upload_workspace.cleanup()
 
     def release_upload(self, path):
@@ -267,8 +320,74 @@ class _Studio:
                     (folder/(key+".png")).write_bytes(images[key])
         return target
 
+    def _remember_preview(self, client, ticket):
+        self.preview_clients[client] = ticket
+        self.preview_clients.move_to_end(client)
+        if len(self.preview_clients) > 96:
+            for key in list(self.preview_clients):
+                if key != client and self.preview_clients[key].stop is None:
+                    del self.preview_clients[key]
+                    if len(self.preview_clients) <= 96:
+                        break
+
+    def cancel_preview(self, request):
+        client, revision = _preview_id(_fields(request, ("preview_client","preview_revision")))
+        with self.route_preview:
+            previous = self.preview_clients.get(client)
+            if previous and previous.revision > revision:
+                return {"cancelled": False}
+            running = bool(previous and previous.stop is not None)
+            if running:
+                previous.stop.set()
+            # The abort request can arrive before the original HTTP request.
+            self._remember_preview(client, _Preview(revision, None, cancelled=True))
+            return {"cancelled": running}
+
+    @contextmanager
+    def _preview_progress(self, request):
+        tagged = "preview_client" in request or "preview_revision" in request
+        client, revision = _preview_id(request) if tagged else (object(), 0)
+        stop = Event()
+        ticket = _Preview(revision, stop)
+        with self.route_preview:
+            if self.closing.is_set():
+                raise RequestError(503, "工作台正在关闭。")
+            previous = self.preview_clients.get(client)
+            if previous:
+                if (revision < previous.revision or
+                        revision == previous.revision and (previous.cancelled or previous.stop is not None)):
+                    raise RequestError(409, "此路线预览已被较新的选点替代。")
+                if previous.stop is not None:
+                    previous.stop.set()
+            self._remember_preview(client, ticket)
+        progress = Progress(lambda *_: None, stop)
+        try:
+            while not self.preview_slots.acquire(timeout=.05):
+                progress.check()
+            try:
+                progress.check()
+                yield progress
+                progress.check()
+            finally:
+                self.preview_slots.release()
+        except BuildCancelled:
+            raise RequestError(409, "此路线预览已被较新的选点替代。") from None
+        except (OSError, ValueError):
+            if stop.is_set():
+                raise RequestError(409, "此路线预览已被较新的选点替代。") from None
+            raise
+        finally:
+            with self.route_preview:
+                if self.preview_clients.get(client) is ticket:
+                    if tagged:
+                        ticket.stop = None
+                        self._remember_preview(client, ticket)
+                    else:
+                        del self.preview_clients[client]
+
     def route(self, request):
-        _fields(request, ("start","end","roundtrip","mode","route_mode","waypoints","bounds","polygon"),
+        _fields(request, ("start","end","roundtrip","mode","route_mode","waypoints","bounds","polygon",
+                          "route_choice","preview_client","preview_revision"),
                 ("start","end"))
         mode = request.get("mode", "area" if request.get("bounds") or request.get("polygon") else "route")
         if mode not in ("area","route","roundtrip"):
@@ -276,20 +395,19 @@ class _Studio:
         area, points, method, via = _selection(request, mode)
         bounds = area.bounds if area else None
         roundtrip = _bool(request.get("roundtrip", mode=="roundtrip"), "往返选项") and method=="navigation"
-        if not self.route_preview.acquire(blocking=False):
-            raise RequestError(429, "正在计算另一条路线。")
-        try:
+        with self._preview_progress(request) as progress:
             backend = self.sources.select(points=points, bounds=bounds)
+            alternatives = []
             _, routes, _, preview = backend.plan(request["start"], request["end"], roundtrip=roundtrip,
-                bounds=bounds, polygon=request.get("polygon"), route_mode=method, waypoints=via)
+                bounds=bounds, polygon=request.get("polygon"), route_mode=method, waypoints=via, progress=progress,
+                route_choice=request.get("route_choice", 0), alternatives=alternatives)
             return {"map": preview, "lengths_m": [r.length_m for r in routes],
+                    "alternatives": alternatives, "route_choice": request.get("route_choice", 0),
                     "provider": preview["features"][0]["properties"].get("route_source",{}).get("provider","OSM")}
-        finally:
-            self.route_preview.release()
 
     def build(self, request, *, validate_only=False):
         _fields(request, ("mode", "start", "end", "bounds", "polygon", "route_mode", "waypoints", "map_snapshot_id", "name", "terrain", "road_scope", "settings", "formats",
-                         "project_id","revision_token","scene_padding","network_padding"),
+                         "project_id","revision_token","scene_padding","network_padding","route_choice"),
                 ("mode",))
         mode = request["mode"]
         if mode not in MODES:
@@ -332,18 +450,16 @@ class _Studio:
             return {"valid":True,"recipe":request}
         saved_request={k:v for k,v in request.items() if k not in ("project_id","revision_token")}
         content_id=(self.jobs.library.file(target["id"],"project").stem if target and target["has_project"] else None)
+        options = dict(name=name, track_id=content_id, bounds=bounds, terrain=terrain, **padding,
+                       start=request.get("start"), end=request.get("end"), road_scope=scope, settings=settings,
+                       polygon=request.get("polygon"), route_mode=method, waypoints=via, map_snapshot=snapshot,
+                       formats=formats, route_choice=request.get("route_choice", 0))
+
         def run(directory, progress):
-            backend.ac_root = self.ac.root() if settings.scenery_assets == "auto" else None
-            model, result = backend.build_with_model(
-                mode, directory, name=name, track_id=content_id, bounds=bounds, terrain=terrain, **padding,
-                start=request.get("start"), end=request.get("end"), road_scope=scope, settings=settings,
-                polygon=request.get("polygon"), route_mode=method, waypoints=via, map_snapshot=snapshot,
-                formats=formats, progress=section(progress, 0, 91),
-            )
-            return _job_result(model, result["scene"], result["outputs"], directory, progress)
+            return self.jobs.builder.run(_build_map, (backend.worker_inputs(), mode, options), directory, progress)
 
         return self.jobs.submit(name, run, request=saved_request,target=target["id"] if target else None,
-                                expected=target["revision_token"] if target else None)
+                                expected=target["revision_token"] if target else None, interrupt_on_close=True)
 
     def import_file(self, path, name, suffix):
         if suffix in (".osm", ".osm.json"):
@@ -353,20 +469,13 @@ class _Studio:
         if suffix == ".hgt":
             return {"config": self.sources.import_height_tile(path)}
 
-        height_uploads = self.sources.height_uploads()
+        tile_paths = {key: tile.path for key, tile in self.sources.height_uploads().items()}
 
         def run(directory, progress):
-            model, metadata = _import_model(path, name, height_uploads, section(progress, 0, 43))
-            exports = export_products(model, directory, metadata, progress=section(progress, 43, 91))
-            inherited = metadata.get("scene")
-            scene = {**(inherited if isinstance(inherited, dict) else {}),
-                     "mesh_faces": sum(len(mesh.triangles) for mesh in model.meshes),
-                     "source": model.source, "elevation_source": model.elevation_source}
-            scene.setdefault("mode", "import")
-            scene.setdefault("route_lengths_m", [model.length] if model.centerline else [])
-            return _job_result(model, scene, exports, directory, progress)
+            return self.jobs.builder.run(_build_import, (path, name, tile_paths), directory, progress)
 
-        return self.jobs.submit(name, run, request={"import_file": name}, cleanup=lambda: self.release_upload(path))
+        return self.jobs.submit(name, run, request={"import_file": name}, cleanup=lambda: self.release_upload(path),
+                                interrupt_on_close=True)
 
 
 def _asset_root():
@@ -497,6 +606,8 @@ class _Handler(BaseHTTPRequestHandler):
         root = self.server.assets
         if path == "/":
             target = root / "index.html"
+        elif path == "/agent.html":
+            target = root / "agent.html"
         elif path.startswith("/assets/"):
             parts = unquote(path[len("/assets/"):], errors="strict").split("/")
             if any(part in ("", ".", "..") or any(ch in part for ch in "\\:\0") for part in parts):
@@ -533,6 +644,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self.wfile.write(data)
         elif path == "/api/map-overlay":
             self._json(200, studio.sources.overlay())
+        elif path == "/api/jobs":
+            self._json(200, {"jobs": studio.jobs.list()})
         elif match := _JOB_PATH.fullmatch(path):
             identifier, action = match.groups()
             if not action:
@@ -558,11 +671,17 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/map-snapshots":
             record = self._json_body(2 * _MIB)
             self._json(201, {"id": self.server.studio.map_snapshots.save(record)})
+        elif path == "/api/shutdown" and getattr(self.server, "headless", False):
+            _fields(self._json_body(), ())
+            self._json(200, {"closing": True})
+            self.server.shutdown()
         elif path == "/api/search":
             body = _fields(self._json_body(), ("query", "limit"), ("query",))
             self._json(200, {"places": studio.sources.search(body["query"], body.get("limit", 5))})
         elif path == "/api/route":
             self._json(200, studio.route(self._json_body()))
+        elif path == "/api/route/cancel":
+            self._json(200, studio.cancel_preview(self._json_body()))
         elif path == "/api/jobs":
             self._json(202, studio.build(self._json_body()))
         elif path == "/api/import":
@@ -599,6 +718,8 @@ class _Handler(BaseHTTPRequestHandler):
             self.close_connection = True
         except RequestError as error:
             self._error(error.status, str(error))
+        except RouteLegError as error:
+            self._error(400, str(error), error.details)
         except FileNotFoundError as error:
             self._error(404, str(error))
         except (ValueError, TypeError, UnicodeError) as error:
@@ -610,10 +731,10 @@ class _Handler(BaseHTTPRequestHandler):
             _log.exception("Studio request failed")
             self._error(500, "工作台处理请求时出错。")
 
-    def _error(self, status, detail):
+    def _error(self, status, detail, details=None):
         self.close_connection = True
         try:
-            self._json(status, {"error": detail})
+            self._json(status, {"error": detail, **({"details":details} if details is not None else {})})
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, socket.timeout):
             pass
 

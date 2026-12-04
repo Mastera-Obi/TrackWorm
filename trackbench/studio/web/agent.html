@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark"><title>AI 工作台 · TrackWorm</title>
+  <link rel="icon" href="/assets/brand/trackworm-icon.png">
+  <link rel="stylesheet" href="/assets/agent.css"><script type="module" src="/assets/agent.js"></script>
+</head>
+<body>
+  <header class="bar">
+    <a class="brand" href="/" aria-label="返回 TrackWorm"><span class="mark"><img src="/assets/brand/sway-mark.png" alt=""></span>TrackWorm</a>
+    <span aria-hidden="true" class="bar-divider">/</span><span class="bar-location">AI 工作台</span>
+    <a class="back" href="/" aria-label="返回赛道编辑器"><i data-i="map"></i><span>返回赛道编辑器</span></a>
+    <button id="connect"><i data-i="settings"></i><span>连接设置</span></button>
+  </header>
+  <main>
+    <button class="rail-toggle" id="context-toggle" type="button" aria-controls="agent-context" aria-expanded="false"><i data-i="folder"></i>工程与文件<i data-i="chevron"></i></button>
+    <aside class="rail" id="agent-context" aria-label="当前工程与文件">
+      <section>
+        <label class="heading" for="project"><i data-i="folder"></i>当前工程</label>
+        <select id="project"><option value="">空白工作台</option></select>
+        <p id="project-status" class="muted" role="status"></p>
+        <details id="recipe-details"><summary>道路与建模设置</summary><pre id="recipe"></pre></details>
+      </section>
+      <section>
+        <h2><i data-i="file"></i>工程文件</h2>
+        <p class="hint">勾选以附加文件，点击名称预览。</p>
+        <div id="files"></div><button id="folder" class="text-button"><i data-i="folder"></i>打开工作文件夹</button>
+      </section>
+      <section>
+        <details id="skill-details"><summary>内置 Skill 与提示词</summary><pre id="skill"></pre></details>
+      </section>
+    </aside>
+    <section class="work" aria-labelledby="title">
+      <div class="work-title"><div class="work-location"><h1 id="title">工程助手</h1><p id="current-name" class="eyebrow"></p></div><span id="provider-status" class="chip" title="当前配置的服务与模型"></span></div>
+      <div class="conversation" id="conversation"><div id="thread" class="thread" aria-label="本次对话与操作"></div></div>
+      <div class="composer-dock">
+      <form id="composer">
+        <label class="visually-hidden" for="instruction">给工程助手发消息</label>
+        <textarea id="instruction" rows="2" maxlength="4000" placeholder="询问工程，或描述要修改的道路参数…"></textarea>
+        <div class="compose-actions"><span class="attach-label"><i data-i="file"></i><span id="attachments">附加 0 份文件</span></span><span class="shortcut" aria-hidden="true">Ctrl + Enter</span><button id="send" type="submit" class="primary">发送 <i data-i="arrow"></i></button></div>
+      </form>
+      <p id="feedback" class="feedback" role="status"></p>
+      </div>
+    </section>
+  </main>
+  <template id="welcome-template">
+    <div class="welcome">
+      <span class="assistant-mark" aria-hidden="true"><i data-i="route"></i></span>
+      <h2>想从哪一步开始？</h2>
+      <p>读取当前工程、核对道路参数，或准备下一次构建。</p>
+      <div class="suggestions" aria-label="填写常用请求">
+        <button type="button" data-prompt="读取当前工程的路宽、路拱和纵坡设置，列出参数及单位。"><i data-i="settings"></i><span>核对道路参数</span></button>
+        <button type="button" data-prompt="概述当前工程的路线、地形来源和导出设置。"><i data-i="route"></i><span>查看工程概况</span></button>
+      </div>
+    </div>
+  </template>
+  <dialog id="settings" aria-labelledby="connection-heading">
+    <form id="connection-form">
+      <div class="dialog-head"><h2 id="connection-heading">连接设置</h2><button class="close" type="button" id="close-settings" aria-label="关闭连接设置">×</button></div>
+      <label>AI 服务<select id="provider"></select></label>
+      <label>API Key<input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="输入当前服务的密钥"></label>
+      <label class="check"><input type="checkbox" id="remember">用当前 Windows 账户加密保存密钥</label>
+      <details id="advanced"><summary>模型和接口地址</summary>
+        <label>基础地址<input type="url" id="url" required spellcheck="false" autocomplete="off"></label>
+        <label>模型<input type="text" id="model" list="models" required spellcheck="false" autocomplete="off"><datalist id="models"></datalist></label>
+        <button type="button" id="load-models" class="text-button">读取可用模型</button>
+      </details>
+      <div class="dialog-actions"><button type="submit" class="primary">保存连接</button><button id="test" type="button">保存并测试</button><button id="forget" type="button" class="text-button">清除密钥</button></div>
+      <p id="connection-status" class="feedback" role="status"></p>
+    </form>
+  </dialog>
+  <dialog id="file-dialog" aria-labelledby="file-name"><div class="dialog-head"><h2 id="file-name">文件预览</h2><button id="close-file" class="close" aria-label="关闭文件预览">×</button></div><pre id="file-text"></pre><p id="file-note" class="hint"></p></dialog>
+</body>
+</html>

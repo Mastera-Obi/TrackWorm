@@ -19,6 +19,21 @@ from .recipe import compile_recipe
 SKILL_DIR = Path(__file__).parent / "data" / "skills" / "trackworm"
 TEXT_TYPES = {".md", ".txt", ".json", ".geojson", ".csv"}
 ARTIFACTS = {"artifacts/metadata.json": "metadata", "artifacts/attribution.txt": "attribution"}
+SCENE_FIELDS = ("road_profile", "road_material", "ground_material", "vegetation_count",
+                "vegetation_density", "vegetation_distribution", "drive_mode", "network_length_m",
+                "route_lengths_m", "drive_width_min", "mesh_faces", "mode", "cross_section", "session_type")
+
+
+def _scene_summary(scene):
+    result = {k: v for k, v in scene.items() if k in SCENE_FIELDS}
+    comparison = scene.get("elevation_comparison")
+    if comparison:
+        result["elevation_comparison"] = {
+            k: comparison[k] for k in ("reference", "mesh_samples", "ascent_m", "descent_m",
+                                       "grade_percent", "max_ground_difference_m", "survey_input_count")
+            if k in comparison
+        }
+    return result
 
 
 def skill():
@@ -77,6 +92,29 @@ def _files(library, ident):
     return found
 
 
+def _excerpt(path, key, limit):
+    with path.open("rb") as file:
+        raw = file.read(limit + 1)
+    return {"path": key, "excerpt": raw[:limit].decode("utf-8-sig", errors="replace"), "truncated": len(raw) > limit}
+
+
+def _changed_fields(old, new, prefix=""):
+    changes = []
+    for key in sorted(old.keys() | new.keys()):
+        before, after = old.get(key), new.get(key)
+        name = prefix + key
+        if key == "settings" and isinstance(after, dict):
+            changes.extend(_changed_fields(before if isinstance(before, dict) else {}, after, name + "."))
+        elif before != after:
+            changes.append({"field": name, "before": before, "after": after})
+    return changes
+
+
+def _job_summary(job):
+    return {**{k: job[k] for k in ("id", "status", "progress", "stage", "error", "queue_position") if k in job},
+            "files": [f["name"] for f in job.get("files", [])]}
+
+
 def _draft_response(text):
     text = text.strip()
     fence = re.fullmatch(r"\x60{3}(?:json)?\s*(.*?)\s*\x60{3}", text, re.DOTALL | re.IGNORECASE)
@@ -109,6 +147,14 @@ class Assistant:
         self.preferences = Preferences(settings_dir / "preferences.json")
         self.pending = {}
         self.lock = Lock()
+
+    def context(self, ident):
+        project = self.library.writable(ident)
+        jobs = [row for row in self.studio.jobs.list() if row.get("project_id") == ident]
+        return {"id": ident, "name": project["name"], "status": project["status"], "recipe": project["request"],
+                "scene": _scene_summary(project["scene"]),
+                "files": _files(self.library, ident), "outputs": project["files"],
+                "last_job": _job_summary(self.studio.jobs.get(jobs[-1]["id"])) if jobs else None}
 
     def _validate(self, action, project):
         from .server import _fields
@@ -156,15 +202,7 @@ class Assistant:
         excerpts = []
         for key in selected:
             path = _file(self.library, project["id"], key)
-            with path.open("rb") as file:
-                raw = file.read(8193)
-            excerpts.append(
-                {
-                    "path": key,
-                    "excerpt": raw[:8192].decode("utf-8-sig", errors="replace"),
-                    "truncated": len(raw) > 8192,
-                }
-            )
+            excerpts.append(_excerpt(path, key, 8192))
         context = {
             "instruction": instruction,
             "project": project["name"] if project else None,
@@ -172,22 +210,23 @@ class Assistant:
             "selected_file_data": excerpts,
         }
         if project:
-            context["scene"] = {
-                k: v
-                for k, v in project["scene"].items()
-                if k
-                in (
-                    "road_profile",
-                    "road_material",
-                    "ground_material",
-                    "vegetation_count",
-                    "vegetation_density",
-                    "vegetation_distribution",
-                    "drive_mode", "network_length_m", "route_lengths_m", "drive_width_min",
-                    "mesh_faces",
-                    "mode",
-                )
-            }
+            context["scene"] = _scene_summary(project["scene"])
+            context["outputs"] = [f["name"] for f in project["files"]]
+        if body.get("job_id"):
+            result = self.studio.jobs.get(_text(body["job_id"], "任务编号", 64))
+            if not project or result.get("project_id") != project["id"]:
+                raise ValueError("只能读取所选工程的构建结果。")
+            context["build_result"] = _job_summary(result)
+        history = body.get("history", [])
+        if not isinstance(history, list) or len(history) > 6:
+            raise ValueError("可附带最近六条本工程对话。")
+        dialogue = []
+        for item in history:
+            if not isinstance(item, dict) or item.get("role") not in ("user", "assistant"):
+                raise ValueError("对话上下文无效。")
+            dialogue.append({"role": item["role"], "content": _text(item.get("content"), "上文", 4000)})
+        if dialogue:
+            context["recent_dialogue"] = dialogue
         spec = skill()
         snapshot = self.connection.snapshot()
         reply = self.connection.chat(
@@ -226,7 +265,21 @@ class Assistant:
                 "actions": actions,
                 "stamps": stamps,
             }
-        return {"id": ident, "message": message, "actions": actions}
+        changes = []
+        for action, stamp in zip(actions, stamps):
+            if action["type"] == "write_file":
+                path = _file(self.library, project["id"], action["path"], write=True)
+                before = _excerpt(path, action["path"], 4096)["excerpt"] if stamp else None
+                changes.append({"file": action["path"], "before": before, "after": action["content"][:4096]})
+            elif action["type"] in ("build", "save_draft"):
+                baseline = {k: v for k, v in recipe.items() if k not in ("revision_token", "project_id")}
+                changes.extend(_changed_fields(baseline, action["recipe"]))
+            else:
+                for key in ("density", "distribution"):
+                    old = project["scene"].get("vegetation_" + key)
+                    if old != action[key]:
+                        changes.append({"field": "settings.vegetation_" + key, "before": old, "after": action[key]})
+        return {"id": ident, "message": message, "actions": actions, "changes": changes}
 
     def apply(self, ident):
         if not isinstance(ident, str):
@@ -304,6 +357,9 @@ def handle(handler, path, query, writing):
         "/api/recipe/validate",
         "/api/ai/skill",
         "/api/ai/config",
+        "/api/ai/models",
+        "/api/ai/context",
+        "/api/ai/file",
         "/api/ai/test",
         "/api/ai/files",
         "/api/ai/open-workspace",
@@ -320,6 +376,15 @@ def handle(handler, path, query, writing):
             value = ai.connection.get()
         elif path == "/api/ai/skill":
             value = skill()
+        elif path in ("/api/ai/context", "/api/ai/file"):
+            fields = parse_qs(query, strict_parsing=True, max_num_fields=2)
+            ident = fields.get("project_id", [""])[0]
+            if path.endswith("/context"):
+                value = ai.context(ident)
+            else:
+                project = ai.library.writable(ident)
+                key = fields.get("path", [""])[0]
+                value = _excerpt(_file(ai.library, project["id"], key), key, 32768)
         elif path == "/api/ai/files":
             fields = parse_qs(query, strict_parsing=True, max_num_fields=1)
             project = ai.library.writable(fields.get("project_id", [""])[0])
@@ -346,6 +411,9 @@ def handle(handler, path, query, writing):
                 ai.connection.snapshot(), [{"role": "user", "content": "Connection test. Reply OK."}]
             )
             value = {"ok": True, "message": "连接成功，所选模型已回复。"}
+        elif path == "/api/ai/models":
+            _fields(body, ())
+            value = {"models": ai.connection.models()}
         elif path == "/api/ai/open-workspace":
             _fields(body, ("project_id",), ("project_id",))
             project = ai.library.writable(body["project_id"])
@@ -355,7 +423,7 @@ def handle(handler, path, query, writing):
             value = {"opened": True}
         elif path == "/api/ai/plan":
             value = ai.plan(
-                _fields(body, ("project_id", "instruction", "files", "recipe"), ("instruction",))
+                _fields(body, ("project_id", "instruction", "files", "recipe", "job_id", "history"), ("instruction",))
             )
         elif path == "/api/ai/apply":
             _fields(body, ("id",), ("id",))

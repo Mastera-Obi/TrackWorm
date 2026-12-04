@@ -5,7 +5,6 @@ from __future__ import annotations
 from array import array
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import suppress
 from dataclasses import dataclass, field
 from hashlib import sha256
 from http.client import HTTPException
@@ -13,7 +12,6 @@ import math
 from pathlib import Path
 import struct
 from string import Formatter
-import tempfile
 from time import sleep
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
@@ -22,6 +20,7 @@ import zlib
 
 from .. import VERSION
 from ..route import load_height_tiles
+from .cache_files import write_cache
 from .progress import checkpoint, network_wait, update
 
 
@@ -310,21 +309,10 @@ def _load_cached_tile(cache_dir: Path, endpoint: str, key: TileKey, progress=Non
             str(error) if isinstance(error, ElevationError) else type(error).__name__)
         raise ElevationError(f"无法读取高程瓦片 {zoom}/{x}/{y}（{detail}）") from error
 
-    temporary_path = None
     try:
-        checkpoint(progress)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as file:
-            temporary_path = Path(file.name)
-            file.write(png)
-        checkpoint(progress)
-        temporary_path.replace(path)
+        write_cache(path, png, progress)
     except OSError as error:
         raise ElevationError(f"无法缓存高程瓦片 {zoom}/{x}/{y}") from error
-    finally:
-        if temporary_path is not None:
-            with suppress(OSError):
-                temporary_path.unlink(missing_ok=True)
     return tile, sha256(png).hexdigest()
 
 

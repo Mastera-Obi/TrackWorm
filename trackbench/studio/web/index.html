@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/assets/app.css">
   <link rel="stylesheet" href="/assets/workspace.css">
   <link rel="stylesheet" href="/assets/drawing.css">
+  <link rel="stylesheet" href="/assets/elevation.css">
   <script defer src="/assets/vendor/leaflet/leaflet.js"></script>
   <script type="module" src="/assets/app.js"></script>
 </head>
@@ -22,6 +23,7 @@
       <button id="projects-tab" class="page-tab"><i data-i="folder"></i>工程</button>
     </nav>
     <div class="mast-actions">
+      <a id="agent-page" href="/agent.html" class="mast-button" hidden>AI 工作台</a>
       <button id="expert-tools" class="mast-button" aria-label="硬核工具" title="硬核工具" hidden><b class="code-glyph" aria-hidden="true">&lt;/&gt;</b><span>硬核工具</span></button><button id="workspace-options" class="mast-button" aria-label="模式与外观" title="模式与外观"><i data-i="settings"></i><span>模式与外观</span></button>
     
       <span class="connection"><b id="service-dot"></b><span id="service-state">连接中</span></span>
@@ -53,6 +55,7 @@
           </div>
           <div id="navigation-fields"><div class="points">
             <div class="point-row"><button id="pick-a" class="point-letter start" aria-label="在地图上选取起点 A" title="在地图上选取起点 A">A</button><form class="point-form" id="form-a"><label for="input-a">起点</label><div class="point-input"><input id="input-a" type="text" placeholder="点选地图或输入地点、坐标" autocomplete="off"><button id="find-a" aria-label="搜索起点" title="搜索起点"><i data-i="search"></i></button></div></form></div>
+            <div class="via-tools"><button type="button" id="add-via" class="text-btn" aria-pressed="false"><i data-i="pin"></i>添加途经点</button><ol id="nav-vias" aria-label="导航途经点"></ol></div>
             <div class="point-row"><button id="pick-b" class="point-letter end" aria-label="在地图上选取终点 B" title="在地图上选取终点 B">B</button><form class="point-form" id="form-b"><label for="input-b">终点</label><div class="point-input"><input id="input-b" type="text" placeholder="点选地图或输入地点、坐标" autocomplete="off"><button id="find-b" aria-label="搜索终点" title="搜索终点"><i data-i="search"></i></button></div></form></div>
           </div>
           <div class="route-tools"><label class="switch-label"><input id="roundtrip" type="checkbox"><span class="switch"></span>独立计算返程</label><div class="end-tools"><button id="clear-points" class="text-btn">清空 A/B</button><button id="swap-points" class="text-btn" title="交换起终点"><i data-i="swap"></i>互换</button></div></div>
@@ -87,6 +90,7 @@
           <div id="manual-edit" class="point-commands" hidden><button id="insert-manual">后插一点</button><button id="raise-manual">上移</button><button id="lower-manual">下移</button><button id="delete-manual">删除点</button></div>
         </section>
         <div id="preview-info" hidden><div id="route-feedback" class="field-feedback" role="status" hidden></div>
+          <div id="route-alternatives" class="route-alternatives" role="group" aria-label="可选驾驶路线" hidden></div>
           <button id="stop-route" class="text-btn" hidden>停止预览请求</button>
           <button id="retry-route" class="text-btn" hidden><i data-i="refresh"></i>重试路线预览</button></div>
         <section class="form-section geometry">
@@ -100,7 +104,7 @@
           <div class="material-grid">
             <label class="studio-field road-param">道路预设<select id="road-environment"><option value="auto">自动按路型</option><option value="urban">城市</option><option value="rural">乡村</option><option value="mountain">山路</option></select></label>
             <label class="studio-field road-param">道路标线<select id="road-markings"><option value="auto">按道路生成</option><option value="off">关闭</option></select></label>
-            <label class="studio-field road-param">道路形态<select id="road-profile"><option value="flat">水平道路</option><option value="smooth">平顺山路</option><option value="legacy" hidden>旧版地形跟随</option></select></label>
+            <label class="studio-field road-param">道路高程<select id="road-profile"><option value="terrain">按真实地形建路</option><option value="smooth">平顺山路 · 可限坡</option><option value="flat">水平道路 · 统一海拔</option><option value="legacy" hidden>旧版地形跟随</option></select><small id="road-profile-hint"></small></label>
             <label class="studio-field road-param">路面材质<select id="road-material"><option value="asphalt">沥青</option><option value="concrete">水泥混凝土</option><option value="gravel">碎石</option></select></label>
           </div>
           <div id="material-swatch" hidden><img id="material-preview" alt="所选路面的材质预览"><div><strong id="material-label"></strong><small class="swatch-source">内置样例</small><p id="material-description"></p></div></div>
@@ -110,11 +114,16 @@
           <label id="asset-track-row" class="studio-field">素材赛道（目录名）<select id="asset-track" aria-describedby="asset-track-hint"><option value="">自动选择</option></select><small id="asset-track-hint" hidden></small></label>
           <label class="studio-field road-param">机动车道最小通行宽度（米）<input id="drive-width-min" type="number" min="0" max="60" step="any" placeholder="自动" aria-describedby="drive-width-help"></label>
           <p id="drive-width-help" class="param-note road-param">优先采用 OSM 标注宽度，缺失时尝试相邻同路推算，再按车道数或路型估算。留空仅为估算路段自动保底，手动下限适用于所有机动车道，填 0 关闭下限。</p>
+          <details id="layout-options" class="road-param"><summary>驾驶模式与地图点位<i data-i="chevron"></i></summary>
+            <label class="studio-field">驾驶类型<select id="session-type"><option value="auto">随布局自动选择</option><option value="practice">自由练习</option><option value="timed">计时练习</option></select></label>
+            <div id="layout-points" aria-label="自定义驾驶点位"></div>
+            <p class="param-note">在驾驶道路上放置点位，拖动标记可调整。构建时会吸附到路面。P 和 Start 可交给工作台自动布置。</p>
+          </details>
           <div class="setting-row"><span><i data-i="mountain"></i>包含山体地形</span><label class="switch-label"><input id="include-terrain" type="checkbox" checked aria-label="包含山体地形"><span class="switch"></span></label></div>
           <div id="coverage-row">
             <details id="coverage-options"><summary>路线地形范围<i data-i="chevron"></i></summary>
               <label class="studio-field">覆盖方式<select id="terrain-coverage"><option value="auto">按路线长度自动选择</option><option value="full">完整范围</option><option value="corridor">仅沿实际道路</option></select></label>
-              <div id="corridor-fields" class="number-grid"><label id="threshold-row">长路线阈值（千米）<input id="corridor-threshold" type="number" min="0.001" step="any" value="10"></label><label>每侧覆盖（米）<input id="corridor-radius" type="number" min="100" max="200" step="any" value="150"></label></div>
+              <div id="corridor-fields" class="number-grid"><label id="threshold-row">长路线阈值（千米）<input id="corridor-threshold" type="number" min="0.001" step="any" value="10"></label><label>每侧覆盖（米）<input id="corridor-radius" type="number" min="1" max="200" step="any" value="150"></label></div>
             </details><p id="coverage-status" class="param-note"></p>
           </div>
           <label id="ground-row" class="studio-field">地表材质<select id="ground-material"><option value="grass">草地</option><option value="earth">泥土</option><option value="rock">岩地</option></select></label>
@@ -127,6 +136,23 @@
               <label class="road-param">指定机动车道总宽（米）<input id="road-width" type="number" min="0.1" step="any" placeholder="自动" aria-describedby="force-width-help"></label><label class="road-param">道路采样间距（米）<input id="road-spacing" type="number" min="1" step="any" required></label><label>地形采样间距（米）<input id="terrain-spacing" type="number" min="1" step="any" required></label>
             </div><p id="force-width-help" class="param-note road-param">手动指定的总宽优先于估算补偿和通行下限。</p><p class="param-note">采样间距越小，模型细节越多，生成时间越长。</p>
             <div id="expert-parameters" hidden>
+              <fieldset id="cross-section" class="road-param"><legend>道路横断面</legend>
+                <figure><svg viewBox="0 0 420 144" role="img" aria-labelledby="section-title section-desc">
+                  <title id="section-title">道路与排水沟横剖面</title><desc id="section-desc"></desc>
+                  <path class="section-datum" d="M12 78H408"></path>
+                  <path id="section-earth"></path><path id="section-ground"></path><path id="section-deck"></path>
+                  <path id="section-width-line"></path><text id="section-width-label" x="210" y="14" text-anchor="middle"></text>
+                </svg><figcaption id="section-caption"></figcaption></figure>
+                <div class="number-grid">
+                  <label>路拱横坡（%）<input id="road-crown" type="number" min="0" max="8" step="any" value="0"></label>
+                  <label>路面中心抬高（米）<input id="road-offset" type="number" min="-3" max="3" step="any" value="0"></label>
+                  <label>侧沟宽度（米）<input id="drain-width" type="number" min=".3" max="4" step="any" value="1"></label>
+                  <label>侧沟深度（米）<input id="drain-depth" type="number" min="0" max="1.5" step="any" value="0"></label>
+                </div>
+                <label class="studio-field">路侧过渡形状<select id="side-transition"><option value="smooth">两端平缓</option><option value="linear">匀坡衔接</option><option value="steep">先缓后陡</option></select></label>
+                <label class="cross-markings"><input id="transverse-markings" type="checkbox">绘制横向减速标线</label>
+                <p id="section-summary" class="param-note"></p>
+              </fieldset>
               <div class="number-grid expert-road-grid">
                 <label class="road-param">估算路宽补偿（倍）<input id="width-compensation" type="number" min="1" max="1.6" step=".01" placeholder="自动" aria-describedby="width-compensation-help"></label>
                 <label class="road-param">最大纵坡（%）<input id="max-grade" type="number" min="0" max="100" step="any" placeholder="默认 8" aria-describedby="grade-help"></label>
@@ -137,7 +163,8 @@
                 <label class="road-param">沿路平滑距离（米）<input id="smoothing" type="number" min="0" step="any" placeholder="默认 42" aria-describedby="blend-help"></label>
                 <label class="road-param">路侧过渡距离（米）<input id="side-blend" type="number" min="0" step="any" placeholder="默认 32" aria-describedby="blend-help"></label>
               </div>
-              <p class="param-note road-param" id="blend-help">平滑距离控制沿路起伏，过渡距离控制路面两侧融入周围地形的宽度。</p>
+              <p class="param-note road-param" id="blend-help">平顺山路可调整纵坡与平滑距离。路侧过渡距离决定路肩到原始山坡的衔接宽度。</p>
+              <label class="road-param">叠加实测高程<input id="survey-file" type="file" accept=".gpx,.csv"></label><small id="survey-hint">可选 GPX 或 CSV，CSV 每行为纬度、经度、海拔米。</small><button id="survey-clear" class="text-btn" type="button" hidden>移除实测轨迹</button>
               <div class="number-grid expert-road-grid">
                 <label>场景外扩（米）<input id="scene-padding" type="number" min="10" max="20000" step="any" placeholder="自动"></label>
                 <label>路网外扩（米）<input id="network-padding" type="number" min="10" max="20000" step="any" placeholder="自动"></label>
@@ -175,7 +202,15 @@
       <div class="result-header"><div class="page-title"><span class="title-icon"><i data-i="box"></i></span><h1 id="result-page-title">构建结果</h1></div><div class="header-controls"><button id="back-to-projects" class="outline-btn" hidden><i data-i="folder"></i>返回工程</button><button id="back-to-map" class="outline-btn"><i data-i="map"></i>返回地图</button></div></div>
       <div id="empty-results" class="empty-results"><i data-i="box"></i><h2>尚无构建结果</h2><p>回到地图选定路线或范围，即可生成赛道或地形。</p></div>
       <div id="result-detail" hidden>
-        <div class="result-heading"><div><h2 id="job-name"></h2><div class="job-state"><b id="job-indicator"></b><span id="job-stage" role="status"></span></div></div><label id="job-select-row" class="job-picker">切换构建结果<select id="job-select"></select></label></div>
+        <div class="result-heading"><div><h2 id="job-name"></h2><div class="job-state"><b id="job-indicator"></b><span id="job-stage" role="status"></span></div></div><label id="job-select-row" class="job-picker">当前任务<select id="job-select"></select></label></div>
+        <div id="task-list" class="task-list" role="group" aria-label="构建任务" hidden></div>
+        <section id="result-status" class="result-status" aria-label="所选任务状态" hidden>
+          <div class="result-progress"><strong id="selected-state"></strong><span id="selected-progress"></span></div>
+          <progress id="selected-meter" max="100" aria-label="当前任务进度"></progress>
+          <p id="selected-note"></p>
+          <div class="header-controls"><button id="show-construction" class="outline-btn">查看构建过程</button><button id="cancel-selected-job" class="small-btn cancel-btn">取消构建</button><button id="retry-detail" class="small-btn" hidden>重新读取结果</button></div>
+        </section>
+        <div id="result-output" hidden>
         <div id="project-actions" class="project-actions" hidden><button id="reuse-project" class="outline-btn" hidden><i data-i="map"></i>编辑地图参数</button><button id="edit-plants" class="outline-btn"><i data-i="mountain"></i>编辑植被</button><button id="install-ac" class="ac-primary" hidden>安装到 AC</button><label id="ac-layout-row" hidden>练习布局 <select id="ac-layout" aria-label="练习赛道布局"></select></label><button id="result-ac-config" class="text-btn" hidden><i data-i="settings"></i>AC 设置</button></div>
         <p id="ac-action-message" class="field-feedback" role="status" hidden></p>
         <div class="viewer-wrap"><canvas id="preview-canvas" aria-label="三维模型预览"></canvas><div class="viewer-label"><i data-i="box"></i>三维预览</div><button id="reset-view" aria-label="复位三维视角" title="复位三维视角" hidden><i data-i="focus"></i></button><div id="viewer-message" class="viewer-message" role="status"></div></div>
@@ -187,9 +222,25 @@
           <img id="result-minimap" alt="本次生成的道路和路线俯视图">
         </section>
         <section id="poster-panel" class="minimap-panel poster-panel" hidden><div><h2>CM 赛道封面</h2><p>可在 Content Manager 的赛道列表中查看。</p><a id="download-poster" class="outline-btn" download><i data-i="download"></i>下载封面</a></div><img id="result-poster" alt="本次生成的赛道封面"></section>
-        <div id="profile-panel" class="profile-panel" hidden><div><h2>路线纵剖面</h2><span id="profile-range"></span></div><svg viewBox="0 0 1000 68" preserveAspectRatio="none" role="img" aria-label="路线距离与高程纵剖面"><polygon id="profile-fill" fill="#e6e6e6"/><polyline id="profile-line" fill="none" stroke="#787878" stroke-width="1.7" vector-effect="non-scaling-stroke"/></svg></div>
+        <section id="profile-panel" class="profile-panel" aria-labelledby="profile-title" hidden>
+          <header class="profile-heading"><h2 id="profile-title">路线纵剖面</h2><span id="profile-range"></span></header>
+          <div class="profile-key" id="profile-legend">
+            <span class="road-key" id="profile-road-key">可驾驶路面</span><span class="dem-key" id="profile-dem-key">输入地形 DEM</span><span class="survey-key" id="profile-survey-key">实测点</span>
+            <span id="profile-climb"></span>
+          </div>
+          <svg id="profile-plot" tabindex="0" role="slider" aria-label="选择路线纵剖面采样点" aria-describedby="profile-help" aria-orientation="horizontal" aria-valuemin="0">
+            <g id="profile-grid"></g><path id="profile-fill"></path><path id="profile-line"></path><path id="profile-dem"></path>
+            <g id="profile-survey"></g><g id="profile-marker"><line></line><circle r="4"></circle></g>
+          </svg>
+          <dl id="profile-reading">
+            <div><dt>行驶里程</dt><dd id="profile-station"></dd></div><div><dt>路面高度</dt><dd id="profile-deck"></dd></div>
+            <div id="profile-input-reading"><dt>输入 DEM</dt><dd id="profile-input"></dd></div><div title="当前点与前一采样点之间的路面平均纵坡，起点采用首段。"><dt>路段纵坡</dt><dd id="profile-grade"></dd></div>
+          </dl>
+          <p id="profile-help">移动指针或点按图表查看采样点，聚焦后可用左右方向键逐点查看。</p>
+        </section>
         <div class="output-head"><h2>导出文件</h2><button id="open-folder" class="text-btn" hidden><i data-i="folder"></i>打开输出文件夹</button></div>
         <div id="files" class="files"></div><details id="technical-files"><summary>技术文件与数据署名<i data-i="chevron"></i></summary><div id="extra-files" class="files"></div></details>
+        </div>
       </div>
     </section>
     <section id="projects-view" aria-label="本地工程库" hidden>
@@ -199,7 +250,7 @@
     </section>
     <section id="construction-view" aria-label="构建过程" hidden>
       <canvas id="construction-canvas" aria-label="真实地图选区与道路逐步绘制"></canvas>
-      <div class="construction-head"><div><div class="construction-kicker"><i data-i="layers"></i><span id="construction-mode"></span></div><h1 id="construction-name"></h1><p id="construction-source"></p></div><button id="minimize-construction" class="outline-btn"><i data-i="map"></i>收起到地图</button></div>
+      <div class="construction-head"><div><div class="construction-kicker"><i data-i="layers"></i><span id="construction-mode"></span></div><h1 id="construction-name"></h1><p id="construction-source"></p></div><div class="header-controls"><button id="construction-tasks" class="outline-btn"><i data-i="box"></i>任务列表</button><button id="minimize-construction" class="outline-btn"><i data-i="map"></i>收起到地图</button></div></div>
       <div id="construction-facilities" class="construction-facilities" hidden></div>
       <div class="construction-footer"><div class="construction-current"><div><span id="construction-state"></span><h2 id="construction-stage" role="status"></h2></div><strong id="construction-percent"></strong></div><div class="construction-rail" id="construction-rail"></div><p id="construction-context"></p></div>
     </section>

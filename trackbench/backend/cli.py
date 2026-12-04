@@ -49,7 +49,7 @@ def parser():
         command.add_argument("--vegetation-distribution", choices=("balanced","roadside","uniform"), default="balanced")
         command.add_argument("--ground-material", choices=tuple(GROUND_MATERIALS), default="grass", help="地表材质")
         if roads:
-            command.add_argument("--road-profile", choices=("flat","smooth","legacy"), default="flat",
+            command.add_argument("--road-profile", choices=("terrain","flat","smooth","legacy"), default="terrain",
                                  help="水平道路、平顺纵坡或旧版地形跟随")
             command.add_argument("--road-material", choices=tuple(ROAD_MATERIALS), default="asphalt", help="路面材质")
             command.add_argument("--guardrails", action="store_true", help="在机动车道路两侧生成护栏")
@@ -63,7 +63,7 @@ def parser():
             command.add_argument("--drive-width-min", type=float, help="机动车道最小通行宽度（米）。留空自动保留地图标宽，0 关闭下限")
             command.add_argument("--terrain-coverage", choices=("auto","full","corridor"), default="auto")
             command.add_argument("--corridor-threshold-km", type=float, default=10.)
-            command.add_argument("--corridor-radius-m", type=float, default=150., help="长路线每侧地形覆盖距离（100–200 米）")
+            command.add_argument("--corridor-radius-m", type=float, default=150., help="长路线每侧地形覆盖距离（1–200 米，自动保留完整路面和路肩）")
             command.add_argument("--max-grade", type=float, default=.08, help="A/B 路线限制纵坡，0.08 为 8%%")
             command.add_argument("--smoothing", type=float, default=42, help="A/B 路线平滑距离（米）")
             command.add_argument("--side-blend", type=float, default=32, help="路侧接地混合距离（米）")

@@ -13,6 +13,8 @@ from ..geometry import Mesh
 from .osm import MOTOR_CLASSES
 from .progress import checkpoint
 from .road_design import count, one_way
+from .road_corridor import endpoint_widths, width_stations
+from .road_profile import key as point_key
 
 
 PAINT_LIFT = .009
@@ -170,7 +172,8 @@ def _junctions(roads, known, progress):
 class MarkingPlan:
     """Keep OSM-way direction and junction evidence across the entire selected route or area."""
 
-    def __init__(self, mode):
+    def __init__(self, mode, transverse=False):
+        self.transverse = transverse
         self.stats = {"mode": mode, "white_triangles": 0, "yellow_triangles": 0, "tagged_sections": 0,
                       "inferred_sections": 0, "source": _SOURCE}
         self.ways = {}
@@ -227,9 +230,24 @@ class MarkingPlan:
             if key not in unique:
                 unique[key] = road
         roads = tuple(unique.values())
+        widths = endpoint_widths(roads)
         stripes = defaultdict(list)
+        bars = []
         for road in roads:
             if not road.motor:
+                continue
+            if self.transverse and road.line.length >= 58 and road.width >= 3.:
+                # A set of painted approach bars stays inside the two kerbs.
+                axis = road.line.normalize()
+                for d in (18.,21.,24.,27.):
+                    p,a,b = axis.interpolate(d),axis.interpolate(d-.2),axis.interpolate(d+.2)
+                    dx,dz=b.x-a.x,b.y-a.y
+                    norm=hypot(dx,dz)
+                    if norm>1.e-6:
+                        reach=road.width/2-.45
+                        nx,nz=-dz*reach/norm,dx*reach/norm
+                        bars.append(LineString([(p.x-nx,p.y-nz),(p.x+nx,p.y+nz)]).buffer(.12,cap_style="flat"))
+            if self.stats["mode"] == "off":
                 continue
             way = self.ways.get(road.way_id)
             tags = way.tags if way is not None else {}
@@ -252,12 +270,29 @@ class MarkingPlan:
                     delta = -delta
                 if delta < 0:
                     axis = axis.reverse()
-            stripes[recipe, symmetric].append(axis)
-        if not stripes:
+            ends=[widths[point_key(p)] for p in (axis.coords[0],axis.coords[-1])]
+            if max(abs(w-road.width) for w in ends)<.01:
+                stripes[recipe, symmetric].append(axis)
+            else:
+                center,normals,local=width_stations(axis,road.width,ends)
+                for offset,color,dashed in recipe:
+                    if abs(abs(offset)-(road.width/2-.30)) < 1e-6:
+                        displacement=np.sign(offset)*(local/2-.30)
+                    else:
+                        displacement=local*(offset/road.width)
+                    stripe=LineString(center+normals*displacement[:,None])
+                    stripes[((0.,color,dashed),),True].append(stripe)
+        if not stripes and not bars:
             return []
         holes = _junctions(roads, self.junctions[level], progress)
         projector = _Pavement(mesh, mask)
         colors = defaultdict(list)
+        for i in range(0,len(bars),96):
+            checkpoint(progress)
+            pieces=projector.project(np.asarray(bars[i:i+96],dtype=object))
+            if len(pieces):
+                colors[WHITE].append(pieces)
+                self.stats["transverse_triangles"]=self.stats.get("transverse_triangles",0)+len(pieces)
         for (recipe, symmetric), axes in stripes.items():
             checkpoint(progress)
             if len(axes) == 1:

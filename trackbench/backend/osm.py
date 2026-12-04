@@ -11,11 +11,9 @@ from io import BytesIO
 from itertools import count
 import json
 import math
-import os
 from pathlib import Path
 import re
 import sqlite3
-from tempfile import NamedTemporaryFile
 import time
 import unicodedata
 from urllib.error import HTTPError, URLError
@@ -25,6 +23,7 @@ import xml.etree.ElementTree as ET
 
 from .. import VERSION
 from ..route import GeoPoint, METRES_PER_DEGREE, distance, longitude_delta
+from .cache_files import write_cache as _put_cache
 from .progress import checkpoint, network_wait, update
 
 
@@ -336,22 +335,6 @@ def _load_cache(path: Path, limit: int, parser, progress=None):
         return parser(data)
     except (ValueError, FileNotFoundError):
         return None
-
-
-def _put_cache(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as stream:
-        temporary = Path(stream.name)
-        try:
-            stream.write(data)
-        except BaseException:
-            stream.close()
-            temporary.unlink(missing_ok=True)
-            raise
-    try:
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
 
 
 class ProviderFailure(ValueError):
@@ -904,18 +887,31 @@ def _can_turn(restrictions: list[_Restriction], edge: _Edge, previous: str | Non
 
 
 class _NoRoute(ValueError):
-    pass
+    reached = 0
+    prefix = None
 
 
-def _shortest_path(graph, start: str, finish: str, nodes, restrictions, progress=None) -> RoutePath:
+def _shortest_path(graph, start: str, finish: str, nodes, restrictions, progress=None, *, waypoints=()) -> RoutePath:
     by_node = defaultdict(list)
     for rule in restrictions:
         by_node[rule.via].append(rule)
-    source = (start, None, None)
+    targets = (*waypoints, finish)
+    source = (start, None, None, 0)
     serial = count()
     queue = [(0.0, next(serial), source)]
     best = {source: 0.0}
     traces = {}
+    furthest = source
+
+    def trace(state):
+        path, ways, length = [state[0]], [], best[state]
+        while state in traces:
+            state, way = traces[state]
+            path.append(state[0])
+            ways.append(way)
+        path.reverse()
+        return RoutePath(tuple(path), tuple(nodes[key] for key in path), tuple(reversed(ways)), length)
+
     processed = 0
     while queue:
         if processed % 256 == 0:
@@ -924,26 +920,25 @@ def _shortest_path(graph, start: str, finish: str, nodes, restrictions, progress
         travel, _, state = heapq.heappop(queue)
         if travel != best[state]:
             continue
-        node, prev, before = state
-        if node == finish:
-            path, ways = [node], []
-            while state in traces:
-                state, way = traces[state]
-                path.append(state[0])
-                ways.append(way)
-            path.reverse()
-            return RoutePath(tuple(path), tuple(nodes[identifier] for identifier in path),
-                             tuple(reversed(ways)), travel)
+        node, prev, before, reached = state
+        if reached == len(targets):
+            return trace(state)
+        if reached > furthest[3]:
+            furthest = state
         for edge in graph.get(node, ()):
             if not _can_turn(by_node.get(node, ()), edge, prev, before):
                 continue
-            neighbor = (edge.finish, node, edge.way) if edge.finish in by_node else (edge.finish, None, None)
+            stage = reached + (edge.finish == targets[reached])
+            neighbor = ((edge.finish, node, edge.way, stage) if edge.finish in by_node else
+                        (edge.finish, None, None, stage))
             candidate = travel + edge.length
             if candidate < best.get(neighbor, math.inf):
                 best[neighbor] = candidate
                 traces[neighbor] = state, edge.way
                 heapq.heappush(queue, (candidate, next(serial), neighbor))
-    raise _NoRoute("起点至终点未找到可通行的道路。请检查单行、进出权限和所选区域。")
+    error = _NoRoute("起点至终点未找到可通行的道路。请检查单行、进出权限和所选区域。")
+    error.reached, error.prefix = furthest[3], trace(furthest)
+    raise error
 
 
 def _route_at_snaps(network, segments, start_snap, end_snap, progress=None) -> RoutePath:
@@ -983,36 +978,73 @@ def find_route(network: RoadNetwork, start: GeoPoint, end: GeoPoint, *, progress
         raise
 
 
-def find_guided_route(network: RoadNetwork, anchors, *, progress=None) -> RoutePath:
-    """Trace a single user-defined driving line through fixed OSM segment snaps.
+class RouteLegError(ValueError):
+    def __init__(self, message, legs, failed, *, direction=None):
+        super().__init__(message)
+        self.details = {"legs": legs, "failed_leg": failed + 1}
+        if direction:
+            self.details["direction"] = direction
 
-    A closed-course custom line may traverse a drivable edge in either direction.
-    Separate OSM nodes at overpasses, access exclusions and clipped gaps stay intact.
-    """
-    segments = [replace(s, forward=True, backward=True) for s in _segments(network, progress)]
-    if not segments:
-        raise ValueError("选区内没有可吸附的机动车道路。")
+
+def find_guided_route(network: RoadNetwork, anchors, *, progress=None, navigation=False) -> RoutePath:
+    """Project ordered markers onto actual edges and retain turn state across restricted junctions."""
+    if len(anchors) < 2:
+        raise ValueError("请同时选择起点和终点。")
+    segments = _segments(network, progress)
     nodes, splits, stops, offsets = dict(network.nodes), defaultdict(list), [], []
+    snap_errors = {}
+    radius = MAX_SNAP_METRES if navigation else 100
     for i, anchor in enumerate(anchors):
-        snap = _snap(anchor, nodes, segments, progress)
-        label = "起点" if i == 0 else "终点" if i == len(anchors)-1 else f"途经点 {i}"
-        if snap.metres > 100:
-            raise ValueError(f"{label}距离选区内车行路 {snap.metres:.0f} 米，请移至道路 100 米以内。")
-        stop = _snap_name(snap, segments, nodes, splits, f"@guide-{i}")
-        if stops and stops[-1] == stop:
-            raise ValueError(f"{label}与前一个标记吸附到同一位置，请拉开两点。")
-        stops.append(stop)
-        offsets.append(round(snap.metres, 2))
+        snap = _snap(anchor, network.nodes, segments, progress) if segments else None
+        if snap and snap.metres <= radius:
+            stops.append(_snap_name(snap, segments, nodes, splits, f"@guide-{i}"))
+            offsets.append(round(snap.metres, 2))
+        else:
+            label = "起点" if i == 0 else "终点" if i == len(anchors)-1 else f"途经点 {i}"
+            snap_errors[i] = (f"{label}距离最近可行道路 {snap.metres:.0f} 米，请移至道路 {radius:g} 米以内。"
+                              if snap else "选区内没有可吸附的机动车道路。")
+            stops.append(None)
+            offsets.append(None)
+
     graph = _graph(segments, splits, progress)
-    route_nodes, route_ways, length = [stops[0]], [], 0.
-    for i, (a, b) in enumerate(zip(stops, stops[1:])):
+    restricted = {rule.via for rule in network.restrictions}
+    legs = [{"from": i, "to": i + 1, "connected": False, "geometry": []} for i in range(len(stops) - 1)]
+    failures = {}
+    route_nodes, route_ways, length = [], [], 0.
+    i = 0
+    while i < len(legs):
+        a, b = stops[i:i + 2]
+        if a is None or b is None or a == b:
+            failures[i] = snap_errors.get(i) or snap_errors.get(i + 1) or "相邻标记吸附到同一位置，请拉开两点。"
+            i += 1
+            continue
+        # At unrestricted stops the incoming edge cannot affect the next leg.
+        # Keep all arrival directions in the search when a stop is a restricted junction.
+        end = i + 1
+        while end < len(legs) and stops[end] in restricted and stops[end+1] not in (None, stops[end]):
+            end += 1
         try:
-            leg = _shortest_path(graph, a, b, nodes, (), progress)
+            path = _shortest_path(graph, a, stops[end], nodes, network.restrictions, progress,
+                                  waypoints=stops[i+1:end])
+            reached = end
         except _NoRoute as error:
-            raise ValueError(f"第 {i+1} 段沿已选机动车路网不连通，请调整标记或扩大选区。") from error
-        route_nodes.extend(leg.node_ids[1:])
-        route_ways.extend(leg.way_ids)
-        length += leg.length_m
+            path = error.prefix
+            reached = i + error.reached
+            failures[reached] = "沿已选机动车路网不连通，请检查单行、转向限制或选区边界。"
+        if reached > i:
+            route_nodes.extend(path.node_ids[1:] if route_nodes else path.node_ids)
+            route_ways.extend(path.way_ids)
+            length += path.length_m
+            lo = 0
+            for leg_index in range(i, reached):
+                hi = path.node_ids.index(stops[leg_index+1], lo+1)
+                legs[leg_index].update(connected=True, geometry=[[p.lat, p.lon] for p in path.points[lo:hi+1]])
+                lo = hi
+        i = reached + (reached in failures)
+    if failures:
+        first = min(failures)
+        raise RouteLegError(f"第 {first+1} 段：{failures[first]}", legs, first)
     return RoutePath(tuple(route_nodes), tuple(nodes[k] for k in route_nodes), tuple(route_ways), length,
-                     {"provider": "local-osm-guided", "waypoint_snap_distances_m": offsets,
-                      "ordered_snaps_wgs84": [[nodes[k].lat,nodes[k].lon] for k in stops]})
+                     {"provider": "local-osm-navigation" if navigation else "local-osm-guided",
+                      "waypoint_snap_distances_m": offsets,
+                      "ordered_snaps_wgs84": [[nodes[k].lat, nodes[k].lon] for k in stops]})

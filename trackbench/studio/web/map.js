@@ -1,6 +1,7 @@
 import {captureBasemap} from './map-snapshot.js';
 import {contains} from './geometry.js';
 import {icon} from './icons.js';
+import {pointTypes} from './layout-points.js';
 
 const el = id => document.getElementById(id);
 const pathTypes = new Set(['path','footway','steps','cycleway','bridleway','pedestrian']);
@@ -62,8 +63,9 @@ export function createMap(config, events) {
   const labels = L.layerGroup().addTo(map);
   let labelCandidates = [], labelMarkers = new Map(), routeLine, rectangle, searchMarker, importSource = !source.equals(sample), overlayFeatures=[];
   let mode = 'route',tool = 'a',selectedBounds = null, drawing = null;
-  let areaRing=[],areaHoles=[],areaOpen=false,areaLayer=null,guideLine=null;
-  const guideMarkers=[];
+  let areaRing=[],areaHoles=[],areaOpen=false,areaLayer=null;
+  const guideMarkers=[],viaMarkers=[],layoutPins=new Map();
+  const alternateLines=L.layerGroup().addTo(map),partialLines=L.layerGroup().addTo(map);
   const points = {a:null,b:null}, handles = [];
   const selectedStyle = {renderer:selectionRenderer,className:'drawn-area',color:'#167d82',weight:2.2,fillColor:'#18bca9',fillOpacity:.09,dashArray:'7 4',interactive:false};
   map.attributionControl.addAttribution(osmCredit);
@@ -164,9 +166,7 @@ export function createMap(config, events) {
     points[which].on('dragend',e=>{const p=e.target.getLatLng();events.point(which,[p.lat,p.lng],null,true);});
   }
   function manual(points,selected=-1) {
-    guideLine?.remove();guideLine=null;
     while(guideMarkers.length)guideMarkers.pop().remove();
-    if(points.length>1)guideLine=L.polyline(points,{renderer:selectionRenderer,interactive:false,className:'manual-guide',color:'#5a719f',weight:2.6,dashArray:'5 7'}).addTo(map);
     points.forEach((point,i)=>{
       const label=i===0?'A':i===points.length-1?'B':String(i);
       const marker=L.marker(point,{draggable:true,title:'走线点 '+label,autoPan:true,zIndexOffset:selected===i?551:550,
@@ -175,6 +175,51 @@ export function createMap(config, events) {
       marker.on('dragend',()=>{const p=marker.getLatLng();events.moveManual(i,[p.lat,p.lng]);});
       guideMarkers.push(marker);
     });
+  }
+  function viaPins(vias){
+    while(viaMarkers.length)viaMarkers.pop().remove();
+    vias.forEach((point,i)=>{
+      const marker=L.marker(point,{draggable:true,autoPan:true,title:'拖动途经点 '+(i+1),zIndexOffset:540,
+        icon:L.divIcon({className:'manual-marker via navigation-via',html:'<span>'+(i+1)+'</span>',iconSize:[24,24],iconAnchor:[12,12]})}).addTo(map);
+      marker.on('dragend',()=>{const p=marker.getLatLng();events.moveVia(i,[p.lat,p.lng]);});
+      viaMarkers.push(marker);
+    });
+  }
+  function layoutPin(key,pos){
+    const old=layoutPins.get(key);
+    if(!pos){old?.remove();layoutPins.delete(key);return;}
+    if(old){const ll=old.getLatLng();if(ll.lat!==pos[0]||ll.lng!==pos[1])old.setLatLng(pos);return;}
+    const {name,mark}=pointTypes[key];
+    const marker=L.marker(pos,{draggable:true,autoPan:true,title:name,zIndexOffset:560,
+      icon:L.divIcon({className:'layout-pin pin-'+key,html:'<span>'+mark+'</span>',iconSize:[24,24],iconAnchor:[12,12]})}).addTo(map);
+    marker.on('dragend',()=>{const ll=marker.getLatLng();events.layoutPoint(key,[ll.lat,ll.lng]);});layoutPins.set(key,marker);
+  }
+  function alternatives(list=[],choice=0){
+    alternateLines.clearLayers();
+    for(const option of list){
+      if(option.choice===choice||!Array.isArray(option.geometry)||option.geometry.length<2)continue;
+      const line=L.polyline(option.geometry,{renderer:selectionRenderer,className:'alternative-route',color:'#697d99',opacity:.82,
+        weight:4,lineJoin:'round',bubblingMouseEvents:false}).addTo(alternateLines);
+      line.on('click',e=>{
+        const pos=[e.latlng.lat,e.latlng.lng];
+        if(tool.startsWith('layout-'))events.layoutPoint(tool.slice(7),pos);
+        else if(tool==='via')events.via(pos);else if(tool==='a'||tool==='b')events.point(tool,pos);else events.alternative(option.choice);
+      });
+    }
+    routeLine?.bringToFront();
+  }
+  function partial(details,from,to){
+    partialLines.clearLayers();
+    for(const leg of details?.legs||[]){
+      if(!leg.connected||!Array.isArray(leg.geometry)||leg.geometry.length<2)continue;
+      L.polyline(leg.geometry,{renderer:selectionRenderer,className:'connected-route-leg',color:'#167e83',weight:4,interactive:false}).addTo(partialLines);
+    }
+    const failed=details?.failed_leg;
+    if(!Number.isInteger(failed)||failed<1)return;
+    for(const pos of [from,to]){
+      if(pos)L.circleMarker(pos,{renderer:selectionRenderer,className:'failed-route-anchor',radius:15,color:'#bc572b',
+        weight:2.5,fill:false,interactive:false}).addTo(partialLines);
+    }
   }
   let corridor=null,corridorRadius=150;
   function corridorWidth(){
@@ -192,7 +237,7 @@ export function createMap(config, events) {
   }
   function route(data) {
     events.mapChanged();routeLine?.remove();routeLine = null;
-    if(guideLine)guideLine.setStyle({opacity:data?.features?.length?0:.9});
+    partialLines.clearLayers();
     if (!data) return;
     routeLine = L.geoJSON(data,{renderer:selectionRenderer,interactive:false,
       className:'resolved-route',style:f=>f.properties?.direction==='return'?{className:'resolved-route return-route',color:'#a95c3d',weight:3,dashArray:'7 7'}:{className:'resolved-route',color:'#18bca9',weight:5,opacity:1}}).addTo(map);
@@ -230,7 +275,7 @@ export function createMap(config, events) {
     }
     const areaView=areaOpen&&areaRing.length?L.latLngBounds(areaRing):selectedBounds;
     if (mode !== 'route' && areaView) {map.fitBounds(areaView,{...room(56),maxZoom:18,animate:animate!==false});return;}
-    const p = [...Object.values(points),...guideMarkers].filter(Boolean).map(v=>v.getLatLng());
+    const p = [...Object.values(points),...guideMarkers,...viaMarkers].filter(Boolean).map(v=>v.getLatLng());
     if (mode==='route' && p.length) {
       const b=L.latLngBounds(p);
       if (routeLine) b.extend(routeLine.getBounds());
@@ -246,14 +291,31 @@ export function createMap(config, events) {
   }
   map.on('click',e=>{
     const point=[e.latlng.lat,e.latlng.lng];
-    if(tool==='polygon')events.addVertex(point);
+    if(tool.startsWith('layout-'))events.layoutPoint(tool.slice(7),point);
+    else if(tool==='polygon')events.addVertex(point);
     else if(tool==='manual')events.addManual(point);
+    else if(tool==='via')events.via(point);
     else if(mode==='route'&&(tool==='a'||tool==='b'))events.point(tool,point);
+  });
+  map.on('contextmenu',e=>{
+    if(!events.canInsertVia())return;
+    const pos=[e.latlng.lat,e.latlng.lng],button=document.createElement('button');
+    button.type='button';button.className='map-via-action';button.textContent='途经这里';
+    button.onclick=()=>{map.closePopup();events.insertVia(pos);};
+    L.popup({closeButton:true}).setLatLng(e.latlng).setContent(button).openOn(map);
   });
   map.on('moveend zoomend',()=>{backdrop();refreshLabels();corridorWidth();});
   let cursorAt=0;
   map.on('mousemove',e=>{const now=performance.now();if (now-cursorAt<120) return;cursorAt=now;el('cursor-coords').textContent=e.latlng.lat.toFixed(5)+'°, '+e.latlng.lng.toFixed(5)+'°';});
   const container=el('map');
+  container.addEventListener('click',e=>{
+    if(!tool.startsWith('layout-'))return;
+    const element=e.target.closest('.leaflet-marker-icon');if(!element)return;
+    const candidates=[...Object.values(points),...guideMarkers,...viaMarkers,...handles,...layoutPins.values()];
+    const existing=candidates.find(m=>m?.getElement()===element);
+    const ll=existing?.getLatLng()||map.mouseEventToLatLng(e);
+    e.preventDefault();e.stopImmediatePropagation();events.layoutPoint(tool.slice(7),[ll.lat,ll.lng]);
+  },true);
   container.addEventListener('pointerdown',e=>{
     if (tool!=='draw'||e.button!==0||!e.isPrimary||e.target.closest('.leaflet-marker-icon,.leaflet-control')) return;
     e.preventDefault();e.stopPropagation();clearHandles();areaLayer?.remove();areaLayer=null;
@@ -288,7 +350,7 @@ export function createMap(config, events) {
     map.setView(sample.getCenter(),Math.min(18,Math.max(cover,config.zoom || 16)),{animate:false});
   } else {map.fitBounds(source,{padding:[20,20],maxZoom:18});}
   backdrop();
-  return {configure,loadOverlay,collectBasemap,areaName,endpoint,manual,route,coverage,setBounds,fit,focus,found,cancelDrawing,resetSource,
+  return {configure,loadOverlay,collectBasemap,areaName,endpoint,manual,viaPins,layoutPin,alternatives,partial,route,coverage,setBounds,fit,focus,found,cancelDrawing,resetSource,
     constructionSnapshot:()=>({roads:overlayFeatures,sampleBounds:config.sample_bounds,sourceBounds:fromBounds(source),source:sourceConfig.source_label}),
     resize:()=>map.invalidateSize({pan:false,animate:false}),sample,
     distance:(a,b)=>map.distance(a,b)};

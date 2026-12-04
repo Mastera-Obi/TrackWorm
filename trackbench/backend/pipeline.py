@@ -17,11 +17,12 @@ from .elevation import fetch_elevation, load_local_elevation
 from .geography import Bounds
 from .map_backdrop import context_roads, normalized_snapshot
 from .online_route import DEFAULT_OSRM, plan_online
-from .osm import OSM_ATTRIBUTION, Place, ProviderFailure, fetch_network, find_guided_route, find_route, load_network, search_places
+from .osm import (OSM_ATTRIBUTION, Place, ProviderFailure, RouteLegError, fetch_network, find_guided_route,
+                  find_route, load_network, search_places)
 from .products import FORMATS, export_products, load_project
 from .progress import checkpoint, section, update
 from .scene import SceneSettings, build_scene
-from .selection import SelectionArea, build_coverage, clip_network
+from .selection import SelectionArea, build_coverage, clip_network, corridor_radius
 from .route_width_tags import enrich_route
 
 
@@ -182,7 +183,7 @@ class MapBackend:
 
     def plan(self, start, end, *, roundtrip=False, bounds=None, network_padding=700, scene_padding=100,
              start_match=None, end_match=None, progress=None, route_mode="navigation", polygon=None, waypoints=(),
-             _capture_network=None):
+             route_choice=0, alternatives=None, _capture_network=None):
         if not all(type(value) in (float, int) and isfinite(value) and value >= 10
                    for value in (network_padding, scene_padding)):
             raise ValueError("路网留边和地形留边须至少为 10 米。")
@@ -191,8 +192,8 @@ class MapBackend:
             raise ValueError("路线方式须为 navigation 或 manual。")
         if not isinstance(waypoints, (list, tuple)) or len(waypoints) > 64:
             raise ValueError("途经点须为有序列表，最多支持 64 个。")
-        if waypoints and route_mode != "manual":
-            raise ValueError("选择自定义路径后即可加入途经点。")
+        if type(route_choice) is not int or not 0 <= route_choice < 6 or (route_choice and route_mode != "navigation"):
+            raise ValueError("候选路线编号无效。")
         selection = SelectionArea.from_polygon(polygon) if polygon is not None else (
             SelectionArea(area_bounds(bounds)) if bounds is not None else None)
         selected = selection.bounds if selection else None
@@ -206,6 +207,7 @@ class MapBackend:
         directions = [(a, b, "manual" if route_mode == "manual" else "outbound")]
         if roundtrip and route_mode == "navigation":
             directions.append((b, a, "return"))
+        ordered = [anchors, list(reversed(anchors))] if len(directions) == 2 else [anchors]
 
         endpoint = self.route_endpoint() if route_mode == "navigation" and polygon is None else None
         network_start, network_end = 10, 45
@@ -213,15 +215,21 @@ class MapBackend:
         if endpoint is not None:
             try:
                 network, routes = plan_online(
-                    [(left.point, right.point) for left, right, _ in directions],
-                    self.cache_dir, endpoint, progress=section(progress, 10, 70),
+                    ordered, self.cache_dir, endpoint, progress=section(progress, 10, 70),
+                    route_choice=route_choice, alternatives=alternatives,
                 )
             except ProviderFailure as error:
-                if not error.transient:
+                if error.status == 400:
+                    raise ValueError("OSRM 未找到可通行的驾驶路线，请检查所选地点和途经点。") from error
+                if not error.transient or route_choice:
                     raise
                 network_start, network_end = 70, 83
                 update(progress, 70, "在线驾驶服务暂不可用，正在复用或查询 OSM 路网")
         if network is None:
+            if route_choice:
+                raise ValueError("当前路网只提供一条导航路线，请重新选择。")
+            if alternatives is not None:
+                alternatives.clear()
             region = selected or Bounds.around(anchors, network_padding)
             update(progress, network_start, "读取 OSM 道路资料")
             network = (self.network(region) if progress is None else
@@ -234,13 +242,31 @@ class MapBackend:
                 routes = []
                 for index, (left, right, label) in enumerate(directions):
                     percent = network_end + index * (90 - network_end) / len(directions)
-                    update(progress, percent, f"正在规划{'去程' if label == 'outbound' else '返程'}路线")
-                    if route_mode == "manual":
-                        routes.append(find_guided_route(network, anchors, progress=progress))
+                    title = {"manual": "自定义", "outbound": "去程", "return": "返程"}[label]
+                    update(progress, percent, f"正在规划{title}路线")
+                    if route_mode == "manual" or via:
+                        routes.append(find_guided_route(network, ordered[index], progress=progress,
+                                                       navigation=route_mode == "navigation"))
                     else:
                         routes.append(find_route(network, left.point, right.point, progress=progress))
+            except RouteLegError as error:
+                if label != "return":
+                    raise
+                last = len(anchors) - 1
+                legs = [{**leg, "from": last - leg["from"], "to": last - leg["to"]}
+                        for leg in error.details["legs"]]
+                raise RouteLegError(f"返程{error}", legs, error.details["failed_leg"] - 1,
+                                    direction="return") from error
             except ValueError as error:
-                raise ValueError(f"当前路网无法完成选定方向。可扩大查询范围或换用连通的本地路网。{error}") from error
+                message = f"当前路网无法完成选定方向。可扩大查询范围或换用连通的本地路网。{error}"
+                if len(anchors) == 2:
+                    first, second = (1, 0) if label == "return" else (0, 1)
+                    leg = {"from": first, "to": second, "connected": False, "geometry": []}
+                    raise RouteLegError(message, [leg], 0, direction=label) from error
+                raise ValueError(message) from error
+            if alternatives is not None:
+                alternatives.append({"choice": 0, "label": "所选路线", "length_m": round(routes[0].length_m, 2),
+                                     "geometry": [[p.lat, p.lon] for p in routes[0].points]})
         points = [point for route in routes for point in route.points]
         if selected and not all(selected.south-1e-10 <= p.lat <= selected.north+1e-10 and
                                 selected.west-1e-10 <= p.lon <= selected.east+1e-10 for p in points):
@@ -250,8 +276,9 @@ class MapBackend:
             "type": "FeatureCollection",
             "features": [route_record(route, *direction) for route, direction in zip(routes, directions)],
         }
-        if route_mode == "manual":
-            preview["features"][0]["properties"]["waypoints"] = [place_record(p) for p in via]
+        if via or route_mode == "manual":
+            for index, feature in enumerate(preview["features"]):
+                feature["properties"]["waypoints"] = [place_record(p) for p in (reversed(via) if index else via)]
         preview["route_mode"] = route_mode
         if network.provenance:
             preview["route_source"] = network.provenance
@@ -261,20 +288,20 @@ class MapBackend:
     def build(self, mode, output_dir, *, name="OSM Road Scene", track_id=None, bounds=None,
               start=None, end=None, start_match=None, end_match=None, scene_padding=100, network_padding=700,
               terrain=True, road_scope="motor", settings=None, formats=FORMATS, progress=None,
-              polygon=None, waypoints=(), route_mode="navigation", map_snapshot=None):
+              polygon=None, waypoints=(), route_mode="navigation", route_choice=0, map_snapshot=None):
         _, report = self.build_with_model(
             mode, output_dir, name=name, track_id=track_id, bounds=bounds, start=start, end=end,
             start_match=start_match, end_match=end_match, scene_padding=scene_padding,
             network_padding=network_padding, terrain=terrain, road_scope=road_scope,
             settings=settings, formats=formats, progress=progress, polygon=polygon, waypoints=waypoints, route_mode=route_mode,
-            map_snapshot=map_snapshot,
+            map_snapshot=map_snapshot, route_choice=route_choice,
         )
         return report
 
     def build_with_model(self, mode, output_dir, *, name="OSM Road Scene", track_id=None, bounds=None,
                          start=None, end=None, start_match=None, end_match=None, scene_padding=100,
                          network_padding=700, terrain=True, road_scope="motor", settings=None, formats=FORMATS,
-                         progress=None, polygon=None, waypoints=(), route_mode="navigation", map_snapshot=None):
+                         progress=None, polygon=None, waypoints=(), route_mode="navigation", route_choice=0, map_snapshot=None):
         """Return the exported model and the usual build report for live previews."""
         if mode not in MODES:
             raise ValueError("建模模式须为 route、roundtrip、area 或 terrain。")
@@ -291,6 +318,7 @@ class MapBackend:
         update(progress, 0, "正在准备建模范围")
         routes, map_preview = (), None
         raw_network = None
+        radius = None
 
         def capture_network(value):
             nonlocal raw_network
@@ -319,7 +347,8 @@ class MapBackend:
             network, routes, route_bounds, map_preview = self.plan(
                 start, end, roundtrip=mode == "roundtrip", bounds=bounds, scene_padding=scene_padding,
                 network_padding=network_padding, start_match=start_match, end_match=end_match,
-                route_mode=route_mode, waypoints=waypoints, polygon=polygon, _capture_network=capture_network, **route_progress,
+                route_mode=route_mode, waypoints=waypoints, route_choice=route_choice, polygon=polygon,
+                _capture_network=capture_network, **route_progress,
             )
             if (network.provenance or {}).get("kind")=="osrm-driving":
                 update(progress, 20, "正在用 OSM 节点核对沿路的等级、方向与车道数")
@@ -333,7 +362,8 @@ class MapBackend:
                 longest = max((route.length_m for route in routes), default=0.)
                 if settings.terrain_coverage == "corridor" or (settings.terrain_coverage == "auto" and
                                                                longest >= settings.corridor_threshold_km*1000):
-                    bounds = Bounds.around([p for r in routes for p in r.points], settings.corridor_radius_m+1)
+                    radius = corridor_radius(settings,network,routes)
+                    bounds = Bounds.around([p for r in routes for p in r.points], radius+1)
                     limit = getattr(self, "coverage", None)
                     if limit:
                         bounds = Bounds(max(bounds.south,limit.south),max(bounds.west,limit.west),
@@ -344,7 +374,7 @@ class MapBackend:
                 raw_network = network
                 network = clip_network(network, selection, progress)
 
-        extent, footprint, coverage = build_coverage(bounds, selection, routes, mode, settings)
+        extent, footprint, coverage = build_coverage(bounds, selection, routes, mode, settings,radius)
         visual=getattr(progress, "geometry", None)
         if visual:
             visual({**build_view.road_layer(bounds,network,map_preview,road_scope, show_network=mode=="area"),

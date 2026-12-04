@@ -1,13 +1,14 @@
 import {areaKm2,boundaryError,boundsOf,contains,corners} from './geometry.js';
+import {nearestInterval} from './navigation.js';
 
 const el=id=>document.getElementById(id);
 const pressed=(id,on)=>el(id).setAttribute('aria-pressed',String(on));
 const namedPoint=(i,n)=>i===0?'A':i===n-1?'B':String(i);
 const freshPath=()=>({points:[],history:[],selected:-1,insertAt:null});
 
-export function drawingEditor({state,map,setTool,refreshMode,planRoute,feedback,notify}) {
+export function drawingEditor({state,map,setTool,refreshMode,planRoute,feedback,notify,navigation}) {
   let polygon=null,holes=[],unfinished=null,replacing=false,routeManual=false,areaManual=false;
-  let paths={route:freshPath(),area:freshPath()};
+  let paths={route:freshPath(),area:freshPath()},copiedRoute=null;
   const manual=()=>state.mode==='route'?routeManual:state.mode==='area'&&areaManual;
   const path=()=>paths[state.mode==='area'?'area':'route'];
   const polygonActive=()=>state.mode!=='route'&&unfinished!==null;
@@ -56,7 +57,6 @@ export function drawingEditor({state,map,setTool,refreshMode,planRoute,feedback,
     el('lower-manual').disabled=selected<0||selected>=points.length-1;
     el('finish-manual').disabled=points.length<2||state.tool!=='manual';
     el('undo-manual').disabled=!current.history.length;el('clear-manual').disabled=!points.length;
-    if(manual()&&state.preview)map()?.route(state.preview.map);
     syncHud();
   }
   function paint(){
@@ -65,6 +65,7 @@ export function drawingEditor({state,map,setTool,refreshMode,planRoute,feedback,
     el('preview-info').hidden=state.mode!=='route'&&!manual();
     pressed('route-navigate',!routeManual);pressed('route-manual',routeManual);
     pressed('area-free',!areaManual);pressed('area-manual',areaManual);
+    navigation.paint(state.mode==='route'&&!routeManual);
     paintBounds();paintPath();
   }
   function setBounds(values,fit=false){
@@ -131,6 +132,11 @@ export function drawingEditor({state,map,setTool,refreshMode,planRoute,feedback,
     if(!allowed(p)){paintPath();return;}
     replacePoints(path().points.map((v,j)=>i===j?p:v),i);
   }
+  function insertVia(p){
+    const item=path();
+    if(item.points.length<2){addManual(p);return;}
+    item.insertAt=nearestInterval(item.points,p)+1;addManual(p);
+  }
   function reorder(offset){
     const item=path(),i=item.selected,j=i+offset;
     if(i<0||j<0||j>=item.points.length)return;
@@ -145,9 +151,16 @@ export function drawingEditor({state,map,setTool,refreshMode,planRoute,feedback,
     path().insertAt=insert?path().selected+1:null;setTool('manual');paintPath();
   }
   function setManual(on){
+    if(on===manual())return;
+    if(state.mode==='route'){
+      if(on){
+        const item=paths.route,points=navigation.points();
+        item.points=points.map(p=>[...p]);copiedRoute=item.points;item.selected=-1;item.history=[];item.insertAt=null;
+      }else if(paths.route.points!==copiedRoute)navigation.fromManual(paths.route.points);
+    }
     if(state.mode==='area')areaManual=on;else routeManual=on;
     refreshMode(state.mode);
-    if(on&&(state.mode==='route'||state.bounds))chooseManualTool();
+    if(on&&path().points.length<2&&(state.mode==='route'||state.bounds))chooseManualTool();
   }
   function capture(value,draft,saveEditing=false){
     if(state.mode!=='route'){
@@ -181,7 +194,7 @@ export function drawingEditor({state,map,setTool,refreshMode,planRoute,feedback,
     unfinished=Array.isArray(r.editing_polygon?.points)?structuredClone(r.editing_polygon.points):null;
     replacing=!!r.editing_polygon?.replacing;
     state.bounds=polygon?boundsOf(polygon):r.bounds?.slice() || null;
-    paths={route:freshPath(),area:freshPath()};
+    paths={route:freshPath(),area:freshPath()};copiedRoute=null;
     routeManual=r.mode==='route'&&r.route_mode==='manual';areaManual=r.mode==='area'&&(r.route_mode==='manual'||!!(r.start&&r.end));
     if(routeManual||areaManual){
       const item=paths[r.mode];item.points=[r.start,...(r.waypoints || []),r.end].filter(p=>Array.isArray(p));item.selected=item.points.length-1;
@@ -197,7 +210,7 @@ export function drawingEditor({state,map,setTool,refreshMode,planRoute,feedback,
   el('undo-manual').onclick=undoManual;el('raise-manual').onclick=()=>reorder(-1);el('lower-manual').onclick=()=>reorder(1);
   el('hud-undo').onclick=()=>state.tool==='polygon'?undoVertex():undoManual();
   el('hud-finish').onclick=()=>state.tool==='polygon'?finishPolygon():el('finish-manual').click();
-  return {manual,paint,paintPath,syncHud,setBounds,addVertex,moveVertex,finishPolygon,addManual,moveManual,selectManual,capture,restore,
+  return {manual,paint,paintPath,syncHud,setBounds,addVertex,moveVertex,finishPolygon,addManual,insertVia,moveManual,selectManual,capture,restore,
     areaName:()=>map()?.areaName(activeRing(),holes),choosingPolygon:polygonActive,
     pick:()=>manual()&&(state.mode==='route'||state.bounds)&&!polygonActive()?chooseManualTool():startPolygon(),
     pathPoints:()=>path().points};

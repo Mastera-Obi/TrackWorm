@@ -14,7 +14,7 @@ export function studioPreferences({request,post,readRecipe,getProjectId,getProje
   function paint(){
     const dark=pref.theme==='dark'||(pref.theme==='system'&&media.matches);document.documentElement.dataset.theme=dark?'dark':'light';
     document.documentElement.dataset.mode=pref.mode || 'standard';el('expert-tools').hidden=pref.mode!=='expert';el('expert-parameters').hidden=pref.mode!=='expert';
-    el('theme-pref').value=pref.theme;el('prefs-close').hidden=!pref.mode;
+    el('agent-page').hidden=pref.mode!=='expert';el('theme-pref').value=pref.theme;el('prefs-close').hidden=!pref.mode;
     for(const b of document.querySelectorAll('[data-experience]'))b.setAttribute('aria-pressed',String(b.dataset.experience===pref.mode));
   }
   async function savePref(next,close){

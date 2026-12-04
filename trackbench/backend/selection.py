@@ -115,7 +115,15 @@ def metric_coverage(scene):
     return SelectionArea(region).metric()
 
 
-def build_coverage(bounds, selection, routes, mode, settings):
+def corridor_radius(settings, network, routes):
+    from .road_design import resolve_width
+    ways = {way for route in routes for way in route.way_ids}
+    widest = max((resolve_width(w.tags,settings,settings.drive_width_min,near_houses=True).metres
+                  for w in network.ways if w.id in ways),default=settings.road_width or 7.) if network else 0.
+    return max(settings.corridor_radius_m, widest/2 + 3. + (settings.drain_width if settings.drain_depth else 0.))
+
+
+def build_coverage(bounds, selection, routes, mode, settings, radius=None):
     longest = max((r.length_m for r in routes), default=0.)
     corridor = mode in ("route", "roundtrip") and (
         settings.terrain_coverage == "corridor" or
@@ -125,7 +133,7 @@ def build_coverage(bounds, selection, routes, mode, settings):
         # Buffer in metres, once per actual route. Holes at wide hairpins and the
         # open land between distinct outbound/return roads remain outside.
         axes = [LineString([frame.to_xz(p) for p in r.points]) for r in routes]
-        extent = unary_union([axis.buffer(settings.corridor_radius_m, quad_segs=8) for axis in axes])
+        extent = unary_union([axis.buffer(radius or settings.corridor_radius_m, quad_segs=8) for axis in axes])
         extent = extent.intersection((selection or SelectionArea(bounds)).metric(frame))
     else:
         extent = (selection or SelectionArea(bounds)).metric(frame)
@@ -138,7 +146,8 @@ def build_coverage(bounds, selection, routes, mode, settings):
         extent = project_shape(footprint, frame)
     feature = json.loads(to_geojson(footprint))
     coverage = {"mode": "corridor" if corridor else "full", "requested": settings.terrain_coverage,
-                "radius_m": settings.corridor_radius_m, "threshold_km": settings.corridor_threshold_km,
+                "radius_m": radius or settings.corridor_radius_m, "requested_radius_m":settings.corridor_radius_m,
+                "threshold_km": settings.corridor_threshold_km,
                 "longest_route_m": round(longest, 2), "area_m2": round(extent.area, 2),
                 "bounding_area_m2": round(extent.envelope.area, 2), "geometry": feature}
     return extent, footprint, coverage

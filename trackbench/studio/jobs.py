@@ -12,6 +12,7 @@ from typing import Callable
 from uuid import uuid4
 
 from ..backend.progress import BuildCancelled, Progress
+from .build_worker import BuildWorker
 
 
 MAX_ACTIVE_JOBS = 5
@@ -47,6 +48,7 @@ class _Job:
     status: str = "queued"
     stage: str = "等待处理"
     error: str | None = None
+    error_details: dict | None = None
     result: JobResult | None = None
     files: list[dict] = field(default_factory=list)
     progress: float = 0
@@ -58,17 +60,25 @@ class _Job:
     stop: Event = field(default_factory=Event)
     project_id: str | None = None
     expected: str | None = None
+    interrupt_on_close: bool = False
 
-    def snapshot(self):
+    def snapshot(self, *, brief=False, position=None):
         elapsed = 0 if self.started is None else (self.finished or monotonic()) - self.started
         record = {"id": self.id, "name": self.name, "status": self.status,
                   "project_id": self.project_id or self.id,
-                  "stage": self.stage, "files": self.files[:], "progress": self.progress,
+                  "stage": self.stage, "progress": self.progress,
                   "geometry_revision": self.geometry_revision,
                   "elapsed_s": round(elapsed, 3),
                   "cancellable": self.status in {"queued", "running"} and not self.committing}
         if self.error is not None:
             record["error"] = self.error
+        if position is not None:
+            record["queue_position"] = position
+        if brief:
+            return record
+        if self.error_details is not None:
+            record["details"] = self.error_details
+        record["files"] = self.files[:]
         if self.result is not None:
             record["scene"] = self.result.scene
             record["profile"] = self.result.profile
@@ -104,25 +114,26 @@ def _rename_output(source: Path, destination: Path) -> None:
 
 
 class Jobs:
-    def __init__(self, output: Path):
+    def __init__(self, output: Path, *, cache=None):
         from .library import ProjectLibrary
 
         self.output = output.resolve()
         self.output.mkdir(parents=True, exist_ok=True)
+        self.builder = BuildWorker(cache or self.output)
         self.library = ProjectLibrary(self.output)
         self._changed = Condition()
         self._jobs = OrderedDict()
         self._queue = deque()
-        self._running = False
+        self._active = None
         self._closed = False
         self._worker = Thread(target=self._work, name="TrackWorm studio builder", daemon=True)
         self._worker.start()
 
-    def submit(self, name, runner, *, request=None, cleanup=None, target=None, expected=None):
+    def submit(self, name, runner, *, request=None, cleanup=None, target=None, expected=None, interrupt_on_close=False):
         with self._changed:
             if self._closed:
                 raise RequestError(503, "工作台正在关闭。")
-            if len(self._queue) + self._running >= MAX_ACTIVE_JOBS:
+            if len(self._queue) + (self._active is not None) >= MAX_ACTIVE_JOBS:
                 raise RequestError(429, "生成队列已满，请等待当前任务结束。")
             if len(self._jobs) >= MAX_JOB_HISTORY:
                 for key, job in self._jobs.items():
@@ -132,10 +143,11 @@ class Jobs:
             identifier = uuid4().hex
             job = _Job(identifier, name, self.output / identifier, runner, deepcopy(request), cleanup)
             job.project_id, job.expected = target, expected
+            job.interrupt_on_close = interrupt_on_close
             self._jobs[identifier] = job
             self._queue.append(job)
             self._changed.notify()
-            return job.snapshot()
+            return job.snapshot(position=len(self._queue))
 
     def _get(self, identifier):
         if identifier not in self._jobs:
@@ -144,7 +156,14 @@ class Jobs:
 
     def get(self, identifier):
         with self._changed:
-            return self._get(identifier).snapshot()
+            job = self._get(identifier)
+            position = self._queue.index(job) + 1 if job.status == "queued" else None
+            return job.snapshot(position=position)
+
+    def list(self):
+        with self._changed:
+            positions = {job.id: index for index, job in enumerate(self._queue, 1)}
+            return [job.snapshot(brief=True, position=positions.get(job.id)) for job in self._jobs.values()]
 
     def geometry(self, identifier):
         with self._changed:
@@ -231,10 +250,12 @@ class Jobs:
                               "url": f"/api/jobs/{job.id}/files/{format_name}"})
             preview = job.directory / _file_in(directory, result.preview).name if result.preview is not None else None
             result = replace(result, files=published, preview=preview)
-            with self._changed:
+            while not self.library.scan_lock.acquire(timeout=.05):
                 progress.check()
-                job.committing, job.progress, job.stage = True, 99, "正在提交完整工程"
-            with self.library.scan_lock:
+            try:
+                with self._changed:
+                    progress.check()
+                    job.committing, job.progress, job.stage = True, 99, "正在提交完整工程"
                 _rename_output(directory, job.directory)
                 try:
                     if job.project_id:
@@ -245,6 +266,8 @@ class Jobs:
                 except BaseException:
                     _rename_output(job.directory, directory)
                     raise
+            finally:
+                self.library.scan_lock.release()
         return result, files
 
     def _work(self):
@@ -254,18 +277,19 @@ class Jobs:
                 if self._closed:
                     return
                 job = self._queue.popleft()
-                self._running = True
+                self._active = job
                 job.status, job.stage = "running", "正在准备数据"
                 job.started = monotonic()
             progress = Progress(lambda value, stage: self._set_stage(job, value, stage), job.stop,
                                 geometry=lambda layers: self._show_geometry(job, layers))
-            result, files, error = None, [], None
+            result, files, error, details = None, [], None, None
             try:
                 result, files = self._build_job(job, progress)
             except BuildCancelled:
                 pass
             except (OSError, ValueError) as exc:
                 error = str(exc)
+                details = getattr(exc, "details", None)
             except Exception:
                 _log.exception("Studio job %s failed", job.id)
                 error = "生成失败。请检查输入并重试。"
@@ -281,17 +305,24 @@ class Jobs:
                         job.status, job.stage, job.progress = "ready", "处理完成", 100
                         job.result, job.files = result, files
                     else:
-                        job.status, job.stage, job.error = "error", "处理失败", error
+                        job.status, job.stage, job.error, job.error_details = "error", "处理失败", error, details
                     job.finished = monotonic()
-                    self._running = False
+                    self._active = None
+                    self._changed.notify_all()
 
     def close(self):
-        """Cancel waiting jobs and let the active job publish its output."""
+        """Stop pending construction and allow an atomic publication already in progress to finish."""
         with self._changed:
             self._closed = True
+            if self._active and self._active.interrupt_on_close and not self._active.committing:
+                self._active.stop.set()
+                self._active.status, self._active.stage = "cancelling", "正在取消"
             for job in self._queue:
-                job.status, job.stage, job.error = "error", "已取消", "工作台已关闭。"
+                job.stop.set()
+                job.status, job.stage, job.finished = "cancelled", "工作台已关闭", monotonic()
                 self._cleanup(job)
             self._queue.clear()
             self._changed.notify_all()
         self._worker.join()
+        with self._changed:
+            self.builder.close()

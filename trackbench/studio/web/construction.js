@@ -252,14 +252,16 @@ export function constructionDisplay() {
   }
   function refresh(){stop();if(!active||document.hidden)return;draw(performance.now());if(!reduce.matches&&motion&&model&&!model.empty)raf=requestAnimationFrame(frame);}
   function update(next){
-    const input=next.visual||next.request&&{request:next.request};
-    if(job?.id!==next.id||input!==inputRef){model=prepared(input);inputRef=input;}
+    const input=next.visual||next.request;
+    const changed=job?.id!==next.id||input!==inputRef;
+    if(changed){model=prepared(next.visual||{request:next.request});inputRef=input;}
+    const previousProgress=progress,previousMotion=motion;
     job=next;progress=Number.isFinite(next.progress)?clamp(next.progress,0,100):0;
     const stage=String(next.stage || '等待任务开始');
     phase=phases.findLastIndex(([,pattern])=>new RegExp(pattern,'i').test(stage));
     if(phase<0)phase=progress>=85?3:progress>=35?2:progress>=12?1:0;
     const isWait=/等待|网络|重试|下载|请求|读取在线|在线数据/.test(stage);
-    motion=!next.sendingCancel&&!/cancel/.test(next.status);
+    motion=!next.sendingCancel&&next.status==='running';
     el('construction-mode').textContent=next.request?.mode==='area'?(next.request.route_mode==='manual'?'全路网 · 指定走线':'全路网 · 自由漫游'):modes[next.request?.mode] || '工程构建';
     el('construction-name').textContent=next.name;el('construction-stage').textContent=stage;
     el('construction-percent').textContent=Number.isFinite(next.progress)?Math.round(progress)+'%':'—';
@@ -275,7 +277,8 @@ export function constructionDisplay() {
       for(const item of signature?signature.split('|'):[]){const [name,status]=item.split(':'),tag=document.createElement('span'),mark=document.createElement('b');
         mark.textContent=name==='植被'?'♧':'╫';tag.append(mark,name+' · '+status);tag.classList.toggle('live',status==='正在布置');badges.append(tag);}}
     badges.hidden=!names.length;
-    active=true;refresh();
+    const redraw=!active||changed||previousProgress!==progress||previousMotion!==motion;
+    active=true;if(redraw)refresh();
   }
   const obs=new ResizeObserver(()=>{if(active)refresh();});obs.observe(canvas);
   canvas.addEventListener('pointermove',e=>{if(reduce.matches)return;const b=canvas.getBoundingClientRect();pointer=[clamp(2*(e.clientX-b.left)/b.width-1,-1,1),clamp(2*(e.clientY-b.top)/b.height-1,-1,1)];});

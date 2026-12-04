@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import sqlite3
 from tempfile import TemporaryDirectory
-from threading import Lock
+from threading import Lock, RLock
 from time import monotonic
 from uuid import uuid4
 import zipfile
@@ -75,7 +75,8 @@ class ProjectLibrary:
         previous_db = self.output / LEGACY_DATABASE
         if not self.db.exists() and previous_db.is_file():
             self.db = previous_db
-        self.scan_lock = Lock()
+        # Applying an approved plan may pin its vegetation source in the same transaction.
+        self.scan_lock = RLock()
         self.preview_lock = Lock()
         self.next_scan = 0
         with self._db() as db:
@@ -185,7 +186,9 @@ class ProjectLibrary:
                     *((key, key) for key in ("vegetation_density", "vegetation_distribution", "road_profile",
                                              "road_material", "ground_material", "max_grade", "smoothing", "side_blend", "drive_width_min",
                                              "road_environment","road_markings","width_compensation","scenery_assets","asset_track",
-                                             "terrain_coverage","corridor_threshold_km","corridor_radius_m")),
+                                             "terrain_coverage","corridor_threshold_km","corridor_radius_m","survey",
+                                             "road_crown_pct","road_offset","drain_depth","drain_width","side_transition",
+                                             "transverse_markings","session_type","layout_points")),
                 )
                 if k in sets
             }

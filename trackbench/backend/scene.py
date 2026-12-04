@@ -2,12 +2,13 @@
 
 from bisect import bisect_right
 from collections import defaultdict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
+from itertools import islice
 from math import ceil, floor, hypot, isfinite, nextafter, sqrt
 import re
 
-from shapely import constrained_delaunay_triangles, dwithin
+from shapely import constrained_delaunay_triangles, dwithin, get_coordinates, get_parts
 from shapely.geometry import LineString, Point, box
 from shapely.ops import substring, unary_union
 from shapely.prepared import prep
@@ -26,6 +27,8 @@ from .road_markings import MarkingPlan
 from .road_profile import BaseProfile, LayerProfile, SHOULDER, ease
 from .scenery import GroundTriangles, build_guardrails, plant_trees, road_footprint, validate_scatter
 from .selection import SelectionArea
+from .terrain_profile import TerrainProfile, compare_profile, portal_footprint, survey_points
+from .section_controls import RoadSectionHeight, locate_markers, validate_points
 
 
 LAYER_HEIGHT = 4.5
@@ -42,7 +45,16 @@ class SceneSettings:
     side_blend: float = 32
     vegetation: bool = False
     guardrails: bool = False
-    road_profile: str = "flat"
+    road_profile: str = "terrain"
+    survey: tuple = ()
+    road_crown_pct: float = 0.
+    road_offset: float = 0.
+    drain_depth: float = 0.
+    drain_width: float = 1.
+    side_transition: str = "smooth"
+    transverse_markings: bool = False
+    session_type: str = "auto"
+    layout_points: dict = field(default_factory=dict)
     road_material: str = "asphalt"
     ground_material: str = "grass"
     vegetation_density: int = 65
@@ -60,8 +72,18 @@ class SceneSettings:
     def __post_init__(self):
         if type(self.vegetation) is not bool or type(self.guardrails) is not bool:
             raise ValueError("植被和护栏选项须为布尔值。")
-        if self.road_profile not in ("flat", "smooth", "legacy"):
-            raise ValueError("道路形态须为 flat、smooth 或 legacy。")
+        if self.road_profile not in ("terrain", "flat", "smooth", "legacy"):
+            raise ValueError("请选择按真实地形建路、水平道路或平顺山路。")
+        object.__setattr__(self, "survey", survey_points(self.survey))
+        validate_points(self.layout_points)
+        if self.session_type not in ("auto","practice","timed") or self.side_transition not in ("smooth","linear","steep"):
+            raise ValueError("请选择可用的练习类型和边坡过渡方式。")
+        if type(self.transverse_markings) is not bool:
+            raise ValueError("横向减速标线需要开关值。")
+        for attr,low,high in (("road_crown_pct",0,8),("road_offset",-3,3),("drain_depth",0,1.5),("drain_width",.3,4)):
+            value=getattr(self,attr)
+            if type(value) not in (int,float) or not low<=value<=high:
+                raise ValueError(f"{attr} 超出支持范围 {low}–{high}。")
         if self.road_environment not in ENVIRONMENTS or self.road_markings not in ("auto", "off"):
             raise ValueError("请选择支持的道路预设和标线模式。")
         if self.scenery_assets not in ("auto", "bundled"):
@@ -84,8 +106,8 @@ class SceneSettings:
             raise ValueError("地形覆盖须为 auto、full 或 corridor。")
         if type(self.corridor_threshold_km) not in (int,float) or not isfinite(self.corridor_threshold_km) or self.corridor_threshold_km <= 0:
             raise ValueError("长线路阈值须大于 0 公里。")
-        if type(self.corridor_radius_m) not in (int,float) or not 100 <= self.corridor_radius_m <= 200:
-            raise ValueError("道路两侧的地形覆盖距离须为 100–200 米。")
+        if type(self.corridor_radius_m) not in (int,float) or not 1 <= self.corridor_radius_m <= 200:
+            raise ValueError("道路每侧的地形覆盖距离须为 1–200 米。")
         for name in ("terrain_step", "road_step"):
             if not isfinite(getattr(self, name)) or getattr(self, name) < 1:
                 raise ValueError("道路和地形采样间距须至少为 1 米。")
@@ -396,28 +418,32 @@ def material_mesh(shapes, height, name, material, progress=None):
             normals.append([0.0, 0.0, 0.0])
         return index
 
-    for shape in shapes:
-        for polygon in polygon_parts(shape):
-            checkpoint(progress)
-            for index, triangle in enumerate(constrained_delaunay_triangles(polygon).geoms):
-                if index % 256 == 0:
-                    checkpoint(progress)
-                a, b, c = tuple(triangle.exterior.coords)[:3]
-                signed = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-                if abs(signed) < 1e-8:
-                    continue
-                order = (a, c, b) if signed > 0 else (a, b, c)
-                face = tuple(at(x, z) for x, z in order)
-                if len(set(face)) < 3:
-                    continue
-                faces.append(face)
-                p, q, r = (positions[i] for i in face)
-                u = tuple(y - x for x, y in zip(p, q))
-                v = tuple(y - x for x, y in zip(p, r))
-                normal = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
-                for index in face:
-                    for axis, value in enumerate(normal):
-                        normals[index][axis] += value
+    polygons = (part for shape in shapes for part in polygon_parts(shape))
+    while batch := list(islice(polygons,96)):
+        checkpoint(progress)
+        triangles = get_parts(constrained_delaunay_triangles(batch))
+        for a,b,c,_ in get_coordinates(triangles).reshape(-1,4,2).tolist():
+            signed = (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])
+            if abs(signed)<1e-8:
+                continue
+            ia = at(*a)
+            if signed>0:
+                b,c=c,b
+            ib,ic=at(*b),at(*c)
+            if ia==ib or ia==ic or ib==ic:
+                continue
+            face=(ia,ib,ic)
+            faces.append(face)
+            x,y,z=positions[ia]
+            q,r=positions[ib],positions[ic]
+            ux,uy,uz=q[0]-x,q[1]-y,q[2]-z
+            vx,vy,vz=r[0]-x,r[1]-y,r[2]-z
+            nx,ny,nz=uy*vz-uz*vy,uz*vx-ux*vz,ux*vy-uy*vx
+            for index in face:
+                normal=normals[index]
+                normal[0]+=nx
+                normal[1]+=ny
+                normal[2]+=nz
     if not faces:
         return None
     unit = []
@@ -558,7 +584,7 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
             sections = network_sections(network, frame, extent, settings, road_scope, progress_section(progress, 0, 16), urban=urban, nearby=nearby)
         else:
             sections = (section for path in paths for section in path)
-        if settings.road_profile in ("flat", "smooth"):
+        if settings.road_profile != "legacy":
             sections = list(sections)
             stops = set()
             for route in routes:
@@ -584,14 +610,20 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
     meshes, masks, profiles = [], {}, {}
     all_roads = [r for group in layers.values() for r in group]
     engineered = settings.road_profile != "legacy" and bool(all_roads)
-    base_profile = BaseProfile(all_roads, surface, settings, progress) if engineered else None
+    natural = settings.road_profile == "terrain" and bool(all_roads)
+    if natural:
+        base_profile = (TerrainProfile(layers[0],surface,settings.road_step,progress=progress)
+                        if 0 in layers else None)
+    else:
+        base_profile = BaseProfile(all_roads, surface, settings, progress) if engineered else None
+    decks = {}
     if engineered:
         masks = layered_footprints(layers, extent, settings.road_step, progress)
     road_key, ground_key = ROAD_MATERIALS[settings.road_material], GROUND_MATERIALS[settings.ground_material]
     road_prefix, ground_prefix = MATERIALS[road_key][0], MATERIALS[ground_key][0]
     grid = SceneGrid(extent, settings.terrain_step)
-    markings = MarkingPlan(settings.road_markings)
-    draw_paint = roads and settings.road_markings == "auto" and road_key != "road_gravel"
+    markings = MarkingPlan(settings.road_markings, settings.transverse_markings)
+    draw_paint = roads and (settings.road_markings == "auto" or settings.transverse_markings) and road_key != "road_gravel"
     if draw_paint:
         markings.read_network(network, all_roads, frame, layer_of, progress)
     road_end = 59 if terrain else 84
@@ -604,8 +636,14 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
         else:
             polygons = [r.line.buffer(r.width / 2, quad_segs=4) for r in sections]
             mask = unary_union(polygons).intersection(extent).segmentize(settings.road_step)
-        curves = (LayerProfile(base_profile, layer, sections, all_roads, settings, step) if engineered
-                  else RoadHeights(sections, surface, settings, fitted, step))
+        if natural:
+            curves = (TerrainProfile(sections,surface,settings.road_step,layer,all_roads,step)
+                      if layer else base_profile)
+        else:
+            curves = (LayerProfile(base_profile, layer, sections, all_roads, settings, step) if engineered
+                      else RoadHeights(sections, surface, settings, fitted, step))
+        if engineered and (settings.road_crown_pct or settings.road_offset):
+            curves = RoadSectionHeight(curves, sections, settings.road_crown_pct, settings.road_offset)
         profiles[layer] = curves
         if mask.is_empty:
             continue
@@ -622,6 +660,7 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
         masks[layer] = mask
         mesh = material_mesh(shapes, curves.height, f"{road_prefix}_L{layer}", road_key, step)
         if mesh is not None:
+            decks[layer] = mesh
             meshes.append(mesh)
             if draw_paint:
                 update(step, 100, "正在绘制道路标线")
@@ -656,7 +695,16 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
             # crossing surface on another level stays independent of that cut.
             hole = unary_union([shape for level, shape in masks.items() if level <= 0])
             corridor = unary_union(list(masks.values()))
-            if base_profile.flat and blend:
+            portal_masks = {}
+            if natural:
+                portal_masks = {k:portal_footprint(getattr(profiles[k],"profile",profiles[k]), masks[k], max(r.width for r in layers[k]))
+                                for k in masks if k < 0}
+                openings = list(portal_masks.values())
+                if 0 in masks:
+                    openings.append(masks[0])
+                hole = unary_union(openings)
+                corridor = hole
+            if base_profile is not None and base_profile.flat and blend:
                 maximum_cut = max(abs(surface(*r.line.interpolate(.5, normalized=True).coords[0])-base_profile.level)
                                   for r in all_roads)
                 blend = max(blend, min(3*blend, 2*maximum_cut))
@@ -665,12 +713,13 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
             # whole-route projection for every remote DEM vertex.
             from .road_profile import components
             borders = []
-            for boundary in components(corridor.boundary):
+            for boundary in components(corridor.boundary) if not corridor.is_empty else ():
                 pts = list(boundary.coords)
                 borders.extend(LineString(pts[j:j+25]) for j in range(0,len(pts)-1,24))
             boundary_index = STRtree(borders)
             region = prep(corridor)
-            negative = [(masks[k],profiles[k]) for k in masks if k < 0]
+            negative = [(portal_masks.get(k,masks[k]),profiles[k]) for k in masks if k < 0
+                        and not portal_masks.get(k,masks[k]).is_empty]
             def engineered_ground(x, z):
                 p = Point(x, z)
                 if region.intersects(p):
@@ -678,9 +727,10 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
                 else:
                     edge = int(boundary_index.nearest(p))
                     distance = borders[edge].distance(p)
-                if distance > SHOULDER+blend+1e-6:
+                drainage = settings.drain_width if settings.drain_depth else 0.
+                if distance > SHOULDER+drainage+blend+1e-6:
                     return surface(x,z)
-                deck = base_profile.at(p)
+                deck = profiles[0].height(x,z) if 0 in profiles else base_profile.at(p) if base_profile else surface(x,z)
                 if negative:
                     candidates = [(mask.distance(p), sampler) for mask, sampler in negative]
                     closest, sampler = min(candidates, key=lambda pair: pair[0])
@@ -690,10 +740,18 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
                         deck = sampler.height(x,z)
                 if distance <= SHOULDER+1e-6:
                     return deck
-                mix = ease((distance-SHOULDER)/blend) if blend else 1.
+                if drainage and distance < SHOULDER+drainage:
+                    fraction = (distance-SHOULDER)/drainage
+                    return deck-settings.drain_depth*(1-abs(2*fraction-1))
+                t = min(1.,max(0.,(distance-SHOULDER-drainage)/blend)) if blend else 1.
+                mix = t if settings.side_transition == "linear" else t*t if settings.side_transition == "steep" else ease(t)
                 return deck+(surface(x,z)-deck)*mix
-            ground_shapes = ground_cells(grid,hole,corridor,SHOULDER,blend,terrain_progress)
-            ground_y = engineered_ground
+            if corridor.is_empty:
+                ground_shapes, ground_y = grid.cells(), surface
+            else:
+                ground_shapes = ground_cells(grid,hole,corridor,SHOULDER,blend,terrain_progress,
+                                             drain=settings.drain_width if settings.drain_depth else 0.)
+                ground_y = engineered_ground
         else:
             ground_shapes, ground_y = terrain_cells(grid,hole,terrain_progress), terrain_y
         ground = material_mesh(ground_shapes, ground_y, f"{ground_prefix}_TERRAIN", ground_key, terrain_progress)
@@ -792,8 +850,17 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
         "vegetation_distribution": settings.vegetation_distribution, "plant_instances": tree_instances,
         "road_profile": settings.road_profile if roads else None,
         "road_markings": markings.stats,
-        "bend_rounding": "lane-constrained-circular-fillet" if engineered else None,
-        "road_level_m": base_profile.level if engineered and base_profile.flat else None,
+        "bend_rounding": "lane-constrained-curvature-transition" if engineered else None,
+        "vertical_transition_radius_m":18. if natural else None,
+        "road_level_m": base_profile.level if base_profile is not None and base_profile.flat else None,
+        "elevation_comparison": compare_profile(center,distances,decks,surface,frame,settings.survey,
+                                               settings.road_step,progress),
+        "dem_impulse_repairs": getattr(base_profile, "repairs", 0),
+        "session_type":settings.session_type,
+        "layout_points":locate_markers(settings.layout_points,all_roads,decks,frame,datum,progress),
+        "cross_section":{"crown_percent":settings.road_crown_pct,"road_offset_m":settings.road_offset,
+                         "drain_depth_m":settings.drain_depth,"drain_width_m":settings.drain_width,
+                         "side_transition":settings.side_transition},
         "shoulder_width_m": SHOULDER if engineered and terrain else None,
         "terrain_blend_m": blend if roads and terrain else None,
         "layer_height_m": LAYER_HEIGHT if any(layers) else None,
@@ -804,7 +871,8 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
         "scenery_source": "规则生成的装饰树木与路侧护栏，位置未经实地测绘。" if tree_count or rail_length else None,
         "layouts": layouts,
         "coverage": coverage,
-        "coverage_note": ("OSM centreline geometry. Ground-level roads share one elevation in flat mode. "
+        "coverage_note": ("地面道路高程沿选中道路的中心线从 DEM 估算。桥面和洞内按出入口和分层估算。"
+                          if natural else "OSM centreline geometry. Ground-level roads share one elevation in flat mode. "
                      "Tagged layers use a nominal 4.5 m separation and eased connecting ramps; "
                      "negative layers are open cuts. Widths, gradients and materials may be design choices."
                      if engineered else "Terrain follows the DEM; legacy road grades use the original fitting algorithm."),

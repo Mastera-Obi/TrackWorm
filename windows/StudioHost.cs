@@ -105,6 +105,12 @@ internal sealed class StudioWindow : Form
         Uri local;
         if (args.Length != 3 || !Uri.TryCreate(args[0], UriKind.Absolute, out local) ||
             local.Scheme != "http" || local.Host != "127.0.0.1") return 3;
+        try {
+            if (String.IsNullOrEmpty(CoreWebView2Environment.GetAvailableBrowserVersionString())) return 2;
+        } catch (Exception error) {
+            Console.Error.WriteLine(error.Message);
+            return 2;
+        }
         try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch (EntryPointNotFoundException) { }
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);

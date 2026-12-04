@@ -1,7 +1,6 @@
 """Native Assetto Corsa KN5 v5 static mesh export."""
 
 import math
-import operator
 import struct
 
 import numpy as np
@@ -52,31 +51,38 @@ def _chunks(mesh, progress=None):
     count = len(mesh.positions)
     if len(mesh.uvs) != count or len(mesh.normals) != count:
         raise ValueError(f"{mesh.name}: each vertex needs a normal and a UV")
-    remap = {}
-    indices = bytearray()
     total = len(mesh.triangles)
-    for index, triangle in enumerate(mesh.triangles):
-        if progress is not None and index % 4096 == 0:
-            update(progress, 100 * index / total, f"正在写入 KN5 三角面 {index:,}/{total:,}")
-        if len(triangle) != 3:
-            raise ValueError(f"{mesh.name}: expected triangles")
-        triangle = tuple(operator.index(i) for i in triangle)
-        if any(i < 0 or i >= count for i in triangle):
-            raise ValueError(f"{mesh.name}: vertex index out of bounds")
-        if len(remap) > _MAX_VERTICES - 3 and len(remap) + sum(i not in remap for i in triangle) > _MAX_VERTICES:
-            yield remap.keys(), indices
-            remap, indices = {}, bytearray()
-        local = [remap.setdefault(i, len(remap)) for i in triangle]
-        indices.extend(TRIANGLE.pack(*local))
-    if indices:
-        yield remap.keys(), indices
+    if not total:
+        return
+    faces = np.asarray(mesh.triangles)
+    if faces.ndim != 2 or faces.shape[1] != 3 or faces.dtype.kind not in 'iu':
+        raise ValueError(f"{mesh.name}: expected integer triangles")
+    if faces.min() < 0 or faces.max() >= count:
+        raise ValueError(f"{mesh.name}: vertex index out of bounds")
+    start = 0
+    while start < total:
+        update(progress,100*start/total,f"正在写入 KN5 三角面 {start:,}/{total:,}")
+        end = min(total,start+_MAX_VERTICES*2)
+        while True:
+            checkpoint(progress)
+            ids, first, inv = np.unique(faces[start:end].ravel(),return_index=True,return_inverse=True)
+            if len(ids) > _MAX_VERTICES:
+                # First triangle whose new vertices would overflow the 16-bit draw call.
+                end = start + int(np.partition(first,_MAX_VERTICES)[_MAX_VERTICES])//3
+                ids,first,inv=np.unique(faces[start:end].ravel(),return_index=True,return_inverse=True)
+                break
+            if end == total:
+                break
+            end = min(total,end+_MAX_VERTICES)
+        order = np.argsort(first)
+        rank = np.empty(len(order),dtype='<u2')
+        rank[order] = np.arange(len(order),dtype='<u2')
+        yield ids[order], rank[inv].tobytes()
+        start = end
 
 
-def _road_tangents(mesh, vertex_ids, indices):
+def _road_tangents(positions, uvs, normals, indices):
     """Area-weighted UV derivative, orthogonalised against the actual vertex normal."""
-    positions = np.asarray([mesh.positions[i] for i in vertex_ids], dtype=np.float64)
-    uvs = np.asarray([mesh.uvs[i] for i in vertex_ids], dtype=np.float64)
-    normals = np.asarray([mesh.normals[i] for i in vertex_ids], dtype=np.float64)
     faces = np.frombuffer(indices, dtype="<u2").reshape(-1,3)
     dp1, dp2 = positions[faces[:,1]]-positions[faces[:,0]], positions[faces[:,2]]-positions[faces[:,0]]
     uv1, uv2 = uvs[faces[:,1]]-uvs[faces[:,0]], uvs[faces[:,2]]-uvs[faces[:,0]]
@@ -96,29 +102,24 @@ def _road_tangents(mesh, vertex_ids, indices):
 
 
 def _mesh_record(name, mesh, vertex_ids, indices, material_id, progress=None, *, visible=True, track=None):
-    vertices = bytearray()
-    low = [math.inf] * 3
-    high = [-math.inf] * 3
-    uv_basis = _road_tangents(mesh,vertex_ids,indices) if normal_for(track,mesh.material) else None
-    for index, original in enumerate(vertex_ids):
-        if index % 4096 == 0:
-            checkpoint(progress)
-        p, n, uv = mesh.positions[original], mesh.normals[original], mesh.uvs[original]
-        if not all(math.isfinite(value) for value in (*p, *n, *uv)):
-            raise ValueError(f"{mesh.name}: non-finite vertex")
-        for k in range(3):
-            low[k] = min(low[k], p[k])
-            high[k] = max(high[k], p[k])
-        nx, ny, nz = n
-        if math.hypot(nx,ny,nz) < 1e-8:
-            raise ValueError(f"{mesh.name}: invalid vertex normal")
-        if uv_basis is not None and uv_basis[1][index] > 1.e-10:
-            tangent = uv_basis[0][index]
-        else:
-            direction = (ny,-nx,0.) if abs(ny) >= abs(nz) else (nz,0.,-nx)
-            length = math.hypot(*direction)
-            tangent = tuple(v/length for v in direction)
-        vertices.extend(VERTEX.pack(*p, *n, uv[0], -uv[1], *tangent))
+    checkpoint(progress)
+    positions,normals,uvs = (np.asarray(data,dtype=np.float64)[vertex_ids]
+                              for data in (mesh.positions,mesh.normals,mesh.uvs))
+    if not all(np.isfinite(a).all() for a in (positions,normals,uvs)):
+        raise ValueError(f"{mesh.name}: non-finite vertex")
+    if (np.linalg.norm(normals,axis=1)<1e-8).any():
+        raise ValueError(f"{mesh.name}: invalid vertex normal")
+    nx,ny,nz = normals.T
+    use_y = np.abs(ny)>=np.abs(nz)
+    tangent = np.column_stack((np.where(use_y,ny,nz),np.where(use_y,-nx,0.),np.where(use_y,0.,-nx)))
+    tangent /= np.linalg.norm(tangent,axis=1)[:,None]
+    if normal_for(track,mesh.material):
+        fitted,lengths = _road_tangents(positions,uvs,normals,indices)
+        valid = lengths>1.e-10
+        tangent[valid] = fitted[valid]
+    uvs[:,1] *= -1
+    vertices = np.column_stack((positions,normals,uvs,tangent)).astype('<f4').tobytes()
+    low,high = positions.min(axis=0),positions.max(axis=0)
     center = tuple((a + b) / 2 for a, b in zip(low, high))
     radius = math.dist(center, high)
     # Zero LOD distances select the engine's ordinary, unbounded track mesh.

@@ -71,7 +71,8 @@ VSVersionInfo(
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller exited with $LASTEXITCODE." }
     Get-Item -LiteralPath (Join-Path $Destination "$appName.exe") | Select-Object Name,Length,FullName
     if ($InstallerCompiler) {
-        & $InstallerCompiler "/DReleaseVersion=$releaseVersion" "/DFileVersion=$fileVersion" "/DStage=$Destination" 'windows/setup.iss'
+        $bootstrapper = & (Join-Path $PSScriptRoot 'prepare-webview-bootstrapper.ps1') -Cache (Join-Path $BuildCache 'tools')
+        & $InstallerCompiler "/DReleaseVersion=$releaseVersion" "/DFileVersion=$fileVersion" "/DStage=$Destination" "/DWebViewBootstrapper=$bootstrapper" 'windows/setup.iss'
         if ($LASTEXITCODE -ne 0) { throw "Inno Setup exited with $LASTEXITCODE." }
         Get-Item -LiteralPath (Join-Path $Destination "$appName-Setup.exe") | Select-Object Name,Length,FullName
     }

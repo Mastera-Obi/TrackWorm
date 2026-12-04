@@ -593,7 +593,8 @@ function connectCanvas(canvas, scene) {
     };
 }
 
-export async function showPreview(canvas, url) {
+export async function showPreview(canvas, url, signal) {
+    signal?.throwIfAborted();
     viewers.get(canvas)?.dispose();
     const abort = new AbortController();
     let handle;
@@ -603,6 +604,7 @@ export async function showPreview(canvas, url) {
         get renderer() { return handle?.renderer; },
         dispose() {
             abort.abort();
+            signal?.removeEventListener("abort", session.dispose);
             handle?.dispose();
             handle = undefined;
             if (viewers.get(canvas) === session) {
@@ -612,6 +614,7 @@ export async function showPreview(canvas, url) {
         },
     };
     viewers.set(canvas, session);
+    signal?.addEventListener("abort", session.dispose, {once: true});
     canvas.dataset.previewStatus = "loading";
     try {
         const response = await fetch(url, {signal: abort.signal, cache: "no-store"});
@@ -631,6 +634,7 @@ export async function showPreview(canvas, url) {
             viewers.delete(canvas);
             canvas.dataset.previewStatus = "error";
         }
+        signal?.removeEventListener("abort", session.dispose);
         throw error;
     }
 }

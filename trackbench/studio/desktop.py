@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 from threading import Thread
 from urllib.parse import quote
 from urllib.request import Request, urlopen
@@ -23,33 +24,57 @@ def _documents():
     return Path.home() / "Documents"
 
 
+def _windows_browsers():
+    import winreg
+    roots = [os.getenv(key) for key in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA")]
+    seen = set()
+    for relative in (Path("Microsoft/Edge/Application/msedge.exe"), Path("Google/Chrome/Application/chrome.exe")):
+        candidates = [Path(root)/relative for root in roots if root]
+        key = "Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\" + relative.name
+        for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+                try:
+                    with winreg.OpenKey(hive, key, 0, winreg.KEY_READ | view) as registered:
+                        value, _type = winreg.QueryValueEx(registered, "")
+                    if isinstance(value, str):
+                        candidates.append(Path(value.strip().strip('"')))
+                except OSError:
+                    pass
+        for path in candidates:
+            if path not in seen and path.is_absolute() and path.name.casefold() == relative.name and path.is_file():
+                seen.add(path)
+                yield path
+
+
+def _run_window(arguments):
+    try:
+        return subprocess.run(arguments).returncode == 0
+    except OSError:
+        # A missing Windows framework, damaged executable or application policy
+        # can prevent the process itself from starting.
+        return False
+
+
 def _desktop_window(url, data_dir):
     if sys.platform == "win32":
+        import ctypes
         frozen = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[2]))
         host = frozen / "windows/studio-host/StudioHost.exe"
-        if host.is_file():
-            result = subprocess.run([str(host), url, str(data_dir / "WebView"), VERSION])
-            if result.returncode == 0:
+        while True:
+            if host.is_file() and _run_window([str(host), url, str(data_dir / "WebView"), VERSION]):
                 return
-        # Source checkouts and Windows systems without a usable embedded runtime
-        # can also present the same studio as a standalone Edge/Chrome app window.
-        for root in (os.getenv("ProgramFiles(x86)"), os.getenv("ProgramFiles"), os.getenv("LOCALAPPDATA")):
-            if not root:
-                continue
-            for exe in ("Microsoft/Edge/Application/msedge.exe", "Google/Chrome/Application/chrome.exe"):
-                browser = Path(root) / exe
-                if browser.is_file():
-                    import tempfile
-                    with tempfile.TemporaryDirectory(dir=data_dir, prefix="window-", ignore_cleanup_errors=True) as profile:
-                        run = subprocess.run([str(browser), "--app=" + url, "--user-data-dir=" + profile,
-                                              "--no-first-run", "--no-default-browser-check",
-                                              "--disk-cache-size=67108864"])
-                        if run.returncode == 0:
-                            return
-        import ctypes
-        ctypes.windll.user32.MessageBoxW(None, "请安装 Microsoft Edge WebView2、Edge 或 Chrome 后重试。",
-                                        "TrackWorm", 0x10)
-        raise RuntimeError("未找到可用的桌面网页运行时。")
+            for browser in _windows_browsers():
+                with tempfile.TemporaryDirectory(dir=data_dir, prefix="window-", ignore_cleanup_errors=True) as profile:
+                    if _run_window([str(browser), "--app=" + url, "--user-data-dir=" + profile,
+                                    "--no-first-run", "--no-default-browser-check", "--disable-background-mode",
+                                    "--disk-cache-size=67108864"]):
+                        return
+            retry = ctypes.windll.user32.MessageBoxW(None,
+                "工作台窗口无法启动。可以运行 TrackWorm 安装程序补齐 WebView2，或安装 Edge / Chrome。"
+                "\n\n离线电脑可使用微软的 WebView2 x64 独立安装程序。完成后点“重试”。",
+                "TrackWorm", 0x10 | 0x5)  # MB_ICONERROR | MB_RETRYCANCEL
+            if retry != 4:  # IDRETRY
+                raise RuntimeError("未能打开工作台窗口。")
     import webbrowser
     webbrowser.open(url)
     print("TrackWorm " + url + "  ·  Ctrl+C 关闭", flush=True)
@@ -62,6 +87,7 @@ def run(route_path=None, serve_only=False):
     outputs = projects_directory(_documents())
     data_dir.mkdir(parents=True, exist_ok=True)
     with make_studio(data_dir / "cache", outputs) as server:
+        server.headless = serve_only
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": .1}, daemon=True)
         thread.start()
         try:

@@ -47,7 +47,7 @@ HEIGHTS = ElevationSource("Synthetic mountains", {}, elevation)
 
 
 class SurfaceTests(unittest.TestCase):
-    def test_new_gpx_is_flat_and_preserves_original_altitudes_and_hgt(self):
+    def test_new_gpx_preserves_measured_climb_and_explicit_flat_mode_remains_available(self):
         with TemporaryDirectory() as temp:
             file = Path(temp)/"hill.gpx"
             points = [FRAME.to_wgs84(x,0) for x in (-175,0,175)]
@@ -57,10 +57,11 @@ class SurfaceTests(unittest.TestCase):
             file.write_text("<gpx><trk><trkseg>"+rows+"</trkseg></trk></gpx>",encoding="utf-8")
             model, meta = _import_model(file,file.name,(),None)
             info = meta["scene"]
-            self.assertEqual(len({p[1] for p in model.meshes[0].positions}),1)
+            self.assertGreater(max(p[1] for p in model.meshes[0].positions)-min(p[1] for p in model.meshes[0].positions),60)
+            self.assertEqual(info["road_profile"],"terrain")
             self.assertEqual(info["source_elevation_range_m"],[90,160])
             self.assertEqual([v[1] for v in info["source_elevation_profile_m"]],list(heights))
-            self.assertAlmostEqual(info["road_level_m"],model.centerline[0][1]+info["elevation_datum_m"])
+            self.assertAlmostEqual(heights[0],model.centerline[0][1]+info["elevation_datum_m"])
             estimated = next(m for m in model.meshes if m.material=="terrain")
             self.assertGreater(max(p[1] for p in estimated.positions)-min(p[1] for p in estimated.positions),20)
             class Tile:
@@ -89,13 +90,13 @@ class SurfaceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"上下层重叠"):
             build_track(route,settings,flat=True)
 
-    def test_flat_default_and_shared_round_trip(self):
+    def test_explicit_flat_and_shared_round_trip(self):
         road = network([("a", [(-150,0),(-40,0),(20,25),(150,7)], {})])
         ids = road.ways[0].nodes
         points = tuple(road.nodes[i] for i in ids)
         paths = (RoutePath(ids, points, ("a",)*3, 310), RoutePath(ids[::-1], points[::-1], ("a",)*3, 310))
         model, scene = build_scene(REGION, HEIGHTS, network=road, routes=paths, mode="roundtrip",
-                                   settings=SceneSettings(guardrails=True))
+                                   settings=SceneSettings(road_profile="flat",guardrails=True))
         pavement, ground, rail = (next(m for m in model.meshes if m.material == key)
                                   for key in ("road", "terrain", "rail"))
         heights = {y for _, y, _ in pavement.positions}

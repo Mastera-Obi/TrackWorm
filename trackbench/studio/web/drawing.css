@@ -62,3 +62,33 @@
   .minimap-panel img {height:104px}
   .segmented button {min-height:33px}
 }
+.via-tools {margin:0 0 3px 34px}
+#add-via[aria-pressed=true] {color:var(--accent);background:var(--accent-pale)}
+#nav-vias {margin:0;padding:0;list-style:none}
+#nav-vias li {display:flex;align-items:center;gap:4px;min-width:0;padding:3px 0}
+#nav-vias button {font-size:12px;background:var(--paper);color:var(--copy-secondary);border:1px solid var(--control-line);border-radius:5px;padding:3px 5px}
+#nav-vias .via-name {margin-right:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:transparent;border:0;color:var(--copy)}
+.route-alternatives {display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+.route-alternatives button {border:1px solid var(--control-line);border-radius:7px;padding:5px 8px;font-size:12px;background:var(--paper);color:var(--copy)}
+.route-alternatives button[aria-pressed=true] {border-color:var(--brand);color:var(--accent);background:var(--accent-pale)}
+.map-via-action {color:var(--accent);padding:4px 6px;font-weight:650}
+#layout-options {margin:11px 0 13px}
+#layout-options .studio-field {margin:10px 0 6px}
+#layout-points>div {display:flex;align-items:center;gap:6px;padding:5px 0}
+#layout-points>div>div {display:grid;margin-right:auto;min-width:0;gap:2px}
+#layout-points strong {font-size:12px}#layout-points small {font-size:11px;color:var(--copy-secondary);font-variant-numeric:tabular-nums}
+#layout-points [aria-pressed=true] {border-color:var(--brand);background:var(--accent-pale)}
+.layout-pin {display:grid;place-items:center;background:#f8fbff;color:#355c8c;border:2px solid currentColor;border-radius:7px;box-shadow:0 1px 4px #0003;font:bold 12px/1 system-ui}
+.pin-start {color:#7c5431;background:#fff5e8}.pin-hotspot {color:#755098;background:#f7efff}
+#cross-section {margin:12px 0;padding:9px 10px 5px;border:1px solid var(--line);border-radius:9px;min-width:0}
+#cross-section legend {color:var(--copy);font-size:13px;font-weight:650;padding:0 4px}
+#cross-section figure {margin:1px 0 10px}
+#cross-section svg {display:block;width:100%;background:var(--soft);border-radius:6px;color:var(--copy)}
+#cross-section figcaption {font-size:11px;line-height:1.45;color:var(--copy-secondary);margin-top:4px}
+#cross-section .section-datum {fill:none;stroke:var(--copy-secondary);stroke-width:1;stroke-dasharray:4 5;opacity:.65}
+#section-earth {fill:var(--control-line);opacity:.65}
+#section-ground {fill:none;stroke:var(--copy-secondary);stroke-width:2}
+#section-deck {fill:none;stroke:var(--accent);stroke-width:4;stroke-linejoin:round}
+#section-width-line {fill:none;stroke:var(--copy-secondary);stroke-width:1}
+#section-width-label {fill:currentColor;font:12px system-ui,sans-serif}
+.cross-markings {display:flex;gap:7px;align-items:center;font-size:12px;color:var(--copy);margin-top:7px}

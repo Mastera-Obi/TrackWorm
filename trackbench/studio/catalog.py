@@ -1,8 +1,11 @@
 """Select bundled, imported, and online sources for desktop map requests."""
 
 from dataclasses import dataclass
+from functools import lru_cache
 from math import ceil, floor, log2
 from pathlib import Path
+from shutil import copyfile
+from tempfile import TemporaryDirectory
 from threading import Lock
 
 from .. import VERSION
@@ -80,12 +83,44 @@ class _RoadSource:
     network: RoadNetwork
     bounds: Bounds
     overlay: dict
+    path: Path
+    lease: TemporaryDirectory | None = None
 
 
 @dataclass(frozen=True)
 class _Tile:
     path: Path
-    provider: ElevationSource
+    loaded: ElevationSource | None = None
+
+    @property
+    def provider(self):
+        return self.loaded or _worker_tile(self.path)
+
+
+def pin_file(source, target):
+    """Keep immutable, app-owned inputs alive even after their original name is retired."""
+    try:
+        target.hardlink_to(source)
+    except OSError:
+        copyfile(source, target)
+
+
+@lru_cache(maxsize=1)
+def _worker_network(path):
+    return load_network(path)
+
+
+@lru_cache(maxsize=4)
+def _worker_tile(path):
+    return load_local_elevation((path,))
+
+
+def worker_backend(online, sample_bounds, roads, tile_paths, use_bundled):
+    from .sample import sample_backend
+
+    source = _RoadSource(roads[0], _worker_network(roads[2]), roads[1], {}, roads[2]) if roads else None
+    tiles = {key: _Tile(path) for key, path in tile_paths.items()}
+    return _SelectedBackend(online, sample_backend(online.cache_dir), sample_bounds, source, tiles, use_bundled)
 
 
 def _tiles_in(bounds, tiles):
@@ -106,7 +141,7 @@ def height_paths(points, tiles):
         bounds = Bounds.around(points, 1)
     except ValueError:
         return ()
-    return tuple(tile.path for tile in _tiles_in(bounds, tiles))
+    return tuple(tile if isinstance(tile, Path) else tile.path for tile in _tiles_in(bounds, tiles))
 
 
 class _SelectedBackend(MapBackend):
@@ -115,6 +150,11 @@ class _SelectedBackend(MapBackend):
         self.online, self.bundled, self.sample_bounds = online, bundled, sample_bounds
         self.road_source, self.tiles, self.use_bundled = road_source, tiles, use_bundled
         self.coverage = road_source.bounds if road_source else sample_bounds if use_bundled else None
+
+    def worker_inputs(self):
+        source = self.road_source
+        roads = (source.name, source.bounds, source.path) if source else None
+        return self.online, self.sample_bounds, roads, {key: t.path for key, t in self.tiles.items()}, self.use_bundled
 
     def route_endpoint(self):
         return None if self.road_source is not None or self.use_bundled else self.online.route_endpoint()
@@ -135,18 +175,19 @@ class _SelectedBackend(MapBackend):
             return (self.bundled if _inside(self.sample_bounds, bounds) else self.online).elevation(
                 bounds, progress=progress, **({"footprint":footprint} if footprint is not None else {}),
             )
-        if len(selected) == 1:
-            return selected[0].provider
+        providers = [tile.provider for tile in selected]
+        if len(providers) == 1:
+            return providers[0]
 
         def sample(lat, lon):
-            for tile in selected:
-                value = tile.provider.height(lat, lon)
+            for provider in providers:
+                value = provider.height(lat, lon)
                 if value is not None:
                     return value
             return None
 
-        provenance = selected[0].provider.provenance.copy()
-        provenance["tiles"] = [record for tile in selected for record in tile.provider.provenance["tiles"]]
+        provenance = providers[0].provenance.copy()
+        provenance["tiles"] = [record for provider in providers for record in provider.provenance["tiles"]]
         return ElevationSource("本地 HGT", provenance, sample)
 
     def plan(self, *args, **kwargs):
@@ -224,11 +265,26 @@ class Sources:
         return [place_record(place) for place in self.photon.search(query, limit)]
 
     def import_roads(self, path, name):
+        path = Path(path)
         network = load_network(path)
-        imported = _RoadSource(name, network, _network_bounds(network), _road_overlay(network))
+        bounds, overlay = _network_bounds(network), _road_overlay(network)
+        lease = TemporaryDirectory(prefix="trackworm-osm-")
+        try:
+            retained = Path(lease.name) / path.name
+            pin_file(path, retained)
+            imported = _RoadSource(name, network, bounds, overlay, retained, lease)
+        except BaseException:
+            lease.cleanup()
+            raise
         with self._lock:
             self._imported = imported
         return self.config()
+
+    def close(self):
+        with self._lock:
+            if self._imported:
+                self._imported.lease.cleanup()
+                self._imported = None
 
     def import_height_tile(self, path):
         source = load_local_elevation((path,))

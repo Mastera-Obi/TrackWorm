@@ -1,3 +1,4 @@
+import {elevationControls} from './elevation.js';
 const presets = [
   {name:'快速', road:6, terrain:48, hint:'适合先看路线和大致地形。'},
   {name:'均衡', road:3, terrain:24, hint:'适合首次生成和一般驾驶。'},
@@ -20,6 +21,7 @@ export function forestControls(parent, prefix) {
 }
 export function mapSettings() {
   const el=id=>document.getElementById(id);
+  const heights=elevationControls(el);
   const quality=el('precision'),road=el('road-spacing'),terrain=el('terrain-spacing'),stops=el('precision-stops');
   const forest=forestControls(el('map-forest'),'map');
   let presetsRoad=[],restoredRoad=null;
@@ -60,9 +62,9 @@ export function mapSettings() {
   el('vegetation').onchange=updateVisibility;
   applyPreset(1);updateVisibility();
   return {updateVisibility,loadMaterials,
-    read(){const rule=forest.read();return {road_profile:el('road-profile').value,road_material:el('road-material').value,ground_material:el('ground-material').value,vegetation_density:rule.density,vegetation_distribution:rule.distribution};},
+    read(){const rule=forest.read(),survey=heights.read();return {road_profile:el('road-profile').value,...(survey.length?{survey}:{}),road_material:el('road-material').value,ground_material:el('ground-material').value,vegetation_density:rule.density,vegetation_distribution:rule.distribution};},
     restore(settings={}){
-      el('road-profile').value=settings.road_profile || 'flat';restoredRoad=settings.road_material || 'asphalt';el('road-material').value=restoredRoad;el('ground-material').value=settings.ground_material || 'grass';
+      el('road-profile').value=settings.road_profile || 'terrain';heights.restore(settings.survey);restoredRoad=settings.road_material || 'asphalt';el('road-material').value=restoredRoad;el('ground-material').value=settings.ground_material || 'grass';
       el('drive-width-min').value=settings.drive_width_min ?? '';el('terrain-coverage').value=settings.terrain_coverage || 'auto';
       el('corridor-threshold').value=settings.corridor_threshold_km ?? 10;el('corridor-radius').value=settings.corridor_radius_m ?? 150;
       forest.restore({density:settings.vegetation_density,distribution:settings.vegetation_distribution});

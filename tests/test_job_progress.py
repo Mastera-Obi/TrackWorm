@@ -1,5 +1,6 @@
 from contextlib import closing
 from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,6 +14,20 @@ from trackbench.backend.progress import BuildCancelled, Progress, network_wait
 from trackbench.geometry import Mesh, TrackModel
 from trackbench.studio.jobs import JobResult, Jobs, RequestError, _rename_output
 from trackbench.studio.server import make_studio
+
+
+def blocked_export(signal_dir, directory, progress):
+    """A native exporter may hold files and never report another progress event."""
+    from trackbench.backend import cache_files
+    from os import getpid
+    (directory / "incomplete.kn5").write_bytes(b"partial")
+    (Path(cache_files.worker_scratch) / "pending.tmp").write_bytes(b"incomplete tile")
+    progress.geometry({"roads": {"features": []}})
+    (signal_dir / "pid").write_text(str(getpid()))
+    while not (signal_dir / "release").exists():
+        sleep(.04)
+    (signal_dir / "late-publication").touch()
+    return JobResult({}, {}, None)
 
 
 def completed(jobs, identifier, status, timeout=4):
@@ -30,6 +45,102 @@ class CancellationTests(unittest.TestCase):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.output = Path(directory.name) / "projects"
+
+    def test_native_cancel_reaps_worker_and_its_scratch_before_next_job(self):
+        with make_studio(self.output.parent / "cache", self.output) as server:
+            jobs = server.studio.jobs
+            signals = self.output.parent
+            self.addCleanup((signals / "release").touch)
+            active = jobs.submit("native export", lambda directory, progress:
+                                 jobs.builder.run(blocked_export, (signals,), directory, progress),
+                                 interrupt_on_close=True)["id"]
+            try:
+                deadline = monotonic() + 8
+                while not (signals / "pid").exists() and monotonic() < deadline:
+                    sleep(.02)
+                self.assertTrue((signals / "pid").exists())
+                pid = int((signals / "pid").read_text())
+                self.assertEqual(jobs.builder.process.pid, pid)
+                scratch = Path(jobs.builder.scratch.name)
+                self.assertTrue((scratch / "pending.tmp").is_file())
+                next_job = jobs.submit("next", lambda *_: JobResult({}, {}, None))["id"]
+                self.assertEqual(jobs.list()[-1]["queue_position"], 1)
+                started = monotonic()
+                jobs.cancel(active)
+                completed(jobs, active, "cancelled", timeout=2)
+                completed(jobs, next_job, "ready", timeout=2)
+                self.assertLess(monotonic() - started, 2)
+                self.assertIsNone(jobs.builder.process)
+                import multiprocessing
+                self.assertNotIn(pid, {p.pid for p in multiprocessing.active_children()})
+                self.assertFalse(scratch.exists())
+                self.assertFalse((self.output / active).exists())
+                self.assertEqual(jobs.geometry(active), {})
+                self.assertEqual(jobs.cancel(active)["status"], "cancelled")
+                self.assertTrue(all("scene" not in row and "files" not in row for row in jobs.list()))
+            finally:
+                (signals / "release").touch()
+            self.assertFalse((signals / "late-publication").exists())
+
+    def test_http_cancel_while_provider_is_blocked_releases_queued_build(self):
+        began, release = Event(), Event()
+
+        class DelayedProvider(BaseHTTPRequestHandler):
+            def do_POST(self):
+                began.set()
+                release.wait(10)
+                self.close_connection = True
+
+            def log_message(self, *_):
+                pass
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), DelayedProvider) as provider:
+            provider_thread = Thread(target=provider.serve_forever, kwargs={"poll_interval": .02}, daemon=True)
+            provider_thread.start()
+            try:
+                with (patch.dict("os.environ", {"TRACKWORM_OVERPASS": f"http://127.0.0.1:{provider.server_port}"}),
+                      make_studio(self.output.parent / "cache", self.output) as server):
+                    service = Thread(target=server.serve_forever, kwargs={"poll_interval": .02}, daemon=True)
+                    service.start()
+
+                    def api(path, body=None):
+                        with closing(HTTPConnection("127.0.0.1", server.server_port, timeout=3)) as client:
+                            client.request("GET" if body is None else "POST", path,
+                                           json.dumps(body).encode() if body is not None else None,
+                                           {"Content-Type": "application/json"})
+                            response = client.getresponse()
+                            self.assertLess(response.status, 300)
+                            return json.load(response)
+
+                    try:
+                        item = api("/api/jobs", {"mode": "area", "bounds": [30., 110., 30.002, 110.002]})["id"]
+                        local = {"mode": "terrain", "bounds": [22.568, 114.188, 22.57, 114.19],
+                                 "formats": ["project"], "settings": {"scenery_assets":"bundled"}}
+                        self.assertTrue(began.wait(8))
+                        queued = api("/api/jobs", local)["id"]
+                        kept = api("/api/jobs", local)["id"]
+                        rows = api("/api/jobs")["jobs"]
+                        self.assertEqual([j["id"] for j in rows], [item, queued, kept])
+                        self.assertEqual([j.get("queue_position") for j in rows], [None, 1, 2])
+                        self.assertEqual(api(f"/api/jobs/{queued}/cancel", {})["status"], "cancelled")
+                        started = monotonic()
+                        api(f"/api/jobs/{item}/cancel", {})
+                        completed(server.studio.jobs, item, "cancelled", timeout=2)
+                        self.assertLess(monotonic() - started, 2)
+                        ready = completed(server.studio.jobs, kept, "ready", timeout=15)
+                        self.assertTrue(any(file["format"] == "project" for file in ready["files"]))
+                        self.assertEqual([p["id"] for p in api("/api/projects")["projects"]], [kept])
+                        self.assertFalse((self.output / item).exists())
+                        self.assertFalse(list(self.output.glob(".trackbench-build-*")))
+                        self.assertEqual(api(f"/api/jobs/{item}/cancel", {})["status"], "cancelled")
+                    finally:
+                        release.set()
+                        server.shutdown()
+                        service.join()
+            finally:
+                release.set()
+                provider.shutdown()
+                provider_thread.join()
 
     def test_cancelling_running_and_queued_jobs_clears_private_files(self):
         jobs = Jobs(self.output)
@@ -124,7 +235,7 @@ class CancellationTests(unittest.TestCase):
                 self.assertFalse(snapshot["cancellable"])
                 self.assertEqual(snapshot["progress"], 99)
                 self.assertEqual(snapshot["files"], [])
-                self.assertTrue(jobs.library.scan_lock.locked())
+                self.assertFalse(jobs.library.scan_lock.acquire(blocking=False))
                 with self.assertRaises(RequestError) as cancelled:
                     jobs.cancel(job["id"])
                 self.assertEqual(cancelled.exception.status, 409)

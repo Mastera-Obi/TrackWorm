@@ -1,0 +1,44 @@
+#profile-panel {
+  --deck-color: #255266; --dem-color: #17899b; --survey-color: #a95816;
+  --chart-grid: #e1e6e9; --chart-fill: #39748a0c;
+  padding: 17px 19px 12px; margin-top: 12px; border-radius: 12px;
+}
+:root[data-theme=dark] #profile-panel {
+  --deck-color: #dbedf3; --dem-color: #50c3d5; --survey-color: #ffac68;
+  --chart-grid: #3a4248; --chart-fill: #8dd2e20a;
+}
+#profile-panel [hidden] {display:none!important}
+.profile-heading {display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:4px 12px}
+#profile-panel h2 {margin:0;font-size:16px;font-weight:650}
+#profile-panel #profile-range,#profile-panel .profile-key span {font-size:12px}
+#profile-panel .profile-key {display:flex; flex-wrap:wrap; justify-content:flex-start; align-items:center; gap:6px 15px; margin-top:9px}
+.profile-key span {display:inline-flex; align-items:center; gap:6px; line-height:1.5}
+.road-key::before,.dem-key::before {content:""; display:inline-block; width:20px; height:0; border-top:3px solid var(--deck-color)}
+.dem-key::before {border-top:2px dashed var(--dem-color)}
+.survey-key::before {content:""; width:7px; height:7px; border-radius:50%; background:var(--survey-color)}
+#profile-climb {margin-left:auto; font-variant-numeric:tabular-nums}
+#profile-plot {display:block; width:100%; height:174px; border:0; margin:8px 0 2px; overflow:visible; cursor:crosshair; touch-action:pan-y}
+#profile-plot:focus-visible {outline:2px solid var(--dem-color); outline-offset:1px; border-radius:4px}
+#profile-grid text {font:11px "Segoe UI","Microsoft YaHei UI",sans-serif; fill:var(--copy-secondary); font-variant-numeric:tabular-nums}
+#profile-grid line {stroke:var(--chart-grid); stroke-width:1}
+#profile-panel #profile-fill {fill:var(--chart-fill); stroke:none}
+#profile-panel #profile-line,#profile-panel #profile-dem {fill:none; stroke-linecap:round; stroke-linejoin:round}
+#profile-panel #profile-line {stroke:var(--deck-color); stroke-width:3.3}
+#profile-panel #profile-dem {stroke:var(--dem-color); stroke-width:1.7; stroke-dasharray:6 4}
+#profile-survey circle {fill:var(--survey-color); stroke:var(--panel); stroke-width:1.1}
+#profile-marker {pointer-events:none}
+#profile-marker line {stroke:var(--copy-secondary); stroke-width:1; stroke-dasharray:2 3}
+#profile-marker circle {fill:var(--panel); stroke:var(--deck-color); stroke-width:2.3}
+#profile-reading {margin:7px 0 0; padding:9px 0 0; border-top:1px solid var(--line); display:flex; flex-wrap:wrap; gap:9px clamp(14px,3vw,40px)}
+#profile-reading dt {color:var(--copy-secondary); font-size:11px; margin:0}
+#profile-reading dd {color:var(--copy); font-size:15px; font-variant-numeric:tabular-nums; margin:2px 0 0; font-weight:650; line-height:1.35}
+#profile-help {color:var(--copy-secondary); font-size:11px; line-height:1.5; margin:8px 0 0}
+@media (max-width:620px) {
+  #profile-panel {padding:13px 12px 11px}
+  #profile-panel .profile-key {gap:4px 11px}
+  #profile-panel .profile-key span {font-size:11px}
+  #profile-climb:not(:empty) {flex-basis:100%;margin-left:0}
+  #profile-plot {height:150px}
+  #profile-reading {display:grid; grid-template-columns:repeat(auto-fit,minmax(61px,1fr)); gap:7px}
+  #profile-reading dd {font-size:13px}
+}

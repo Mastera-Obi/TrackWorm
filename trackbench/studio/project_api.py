@@ -7,8 +7,10 @@ from tempfile import TemporaryDirectory
 from urllib.parse import parse_qs
 
 from ..backend.products import FORMATS, export_products
+from .catalog import pin_file
 from .jobs import RequestError
 from .library import project_name
+from .planting import PlantEditorStore
 from .preview import write_preview
 
 
@@ -18,9 +20,22 @@ _PROJECT = re.compile(
 _DISCOVER = re.compile(r"/api/ac/discover/([a-f0-9]{32})(/cancel)?")
 
 
-def submit_plants(studio, ident, changes):
+def _build_plants(path, changes, name, mode, parent, copy, formats, directory, progress):
     from .server import _job_result
 
+    progress.update(3, "正在根据本地工程更新植被")
+    model, metadata = PlantEditorStore().open(path).edit(changes)
+    model = replace(model, name=name)
+    scene = metadata["scene"]
+    scene.setdefault("mode", mode)
+    if copy:
+        scene.update(parent_project_id=parent, independent_copy=True)
+    exports = export_products(model, directory, metadata, track_id=None if copy else path.stem,
+                              formats=formats, progress=progress.section(18, 91))
+    return _job_result(model, scene, exports, directory, progress)
+
+
+def submit_plants(studio, ident, changes):
     if not (changes.get("remove") or changes.get("add") or changes.get("scatter")):
         raise ValueError("请先调整分布、添加或删除植被。")
     copy = changes.get("save_as", False)
@@ -32,8 +47,6 @@ def submit_plants(studio, ident, changes):
     token = project["revision_token"]
     if changes.get("revision_token", token) != token:
         raise ValueError("工程已更新，请重新打开。")
-    project_file = library.file(ident, "project")
-    source = studio.plants.open(project_file)
     name = project_name(changes.get("name", project["name"] + (" · 副本" if copy else "")))
     formats = [f["format"] for f in project["files"] if f["format"] in FORMATS]
     request = project["request"]
@@ -47,19 +60,25 @@ def submit_plants(studio, ident, changes):
             request.setdefault("settings", {}).update(vegetation=True, vegetation_density=scatter["density"],
                                                        vegetation_distribution=scatter["distribution"])
 
-    def run(directory, progress):
-        progress.update(3, "正在根据本地工程更新植被")
-        model, metadata = source.edit(changes)
-        model = replace(model, name=name)
-        scene = metadata["scene"]
-        scene.setdefault("mode", project["mode"])
-        if copy:
-            scene.update(parent_project_id=ident, independent_copy=True)
-        exports = export_products(model, directory, metadata, track_id=None if copy else project_file.stem,
-                                  formats=formats, progress=progress.section(18, 91))
-        return _job_result(model, scene, exports, directory, progress)
+    lease = TemporaryDirectory(prefix=".trackworm-edit-", dir=library.output)
+    try:
+        # Pin the displayed revision while another queued save may retire its original folder.
+        with library.scan_lock:
+            if library.writable(ident)["revision_token"] != token:
+                raise ValueError("工程已更新，请重新打开。")
+            original = library.file(ident, "project")
+            snapshot = Path(lease.name) / original.name
+            pin_file(original, snapshot)
+        args = snapshot, changes, name, project["mode"], ident, copy, formats
 
-    return studio.jobs.submit(name, run, request=request, target=None if copy else ident, expected=token)
+        def run(directory, progress):
+            return studio.jobs.builder.run(_build_plants, args, directory, progress)
+
+        return studio.jobs.submit(name, run, request=request, target=None if copy else ident, expected=token,
+                                  cleanup=lease.cleanup, interrupt_on_close=True)
+    except BaseException:
+        lease.cleanup()
+        raise
 
 
 def _pick_root():

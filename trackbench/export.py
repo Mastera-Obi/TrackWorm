@@ -66,7 +66,7 @@ def _station(track, distance, across=0.0, lift=0.0):
     return (lx, 0, lz, 0, *up, 0, fx, fy, fz, 0, *pos, 1)
 
 
-def _markers(track):
+def _markers(track, scene=None):
     if (len(track.centerline) < 2 or len(track.distances) != len(track.centerline)
             or not math.isfinite(track.length) or track.length <= 0
             or not math.isfinite(track.width) or track.width <= 0):
@@ -87,6 +87,25 @@ def _markers(track):
         half = track.width / 2 + 1.0
         markers[name + "_L"] = _station(track, s, -half, 0.25)
         markers[name + "_R"] = _station(track, s, half, 0.25)
+    for kind,record in (scene or {}).get("layout_points",{}).items():
+        target={"pit":"AC_PIT_0","start":"AC_START_0","hotspot":"TRACKWORM_HOTSPOT_0"}.get(kind)
+        if not target:
+            continue
+        mat=record.get("matrix") if isinstance(record,dict) else None
+        if not isinstance(mat,(list,tuple)) or len(mat)!=16 or not all(type(v) in (int,float) and math.isfinite(v) for v in mat):
+            raise ValueError("工程点位缺少有效的三维坐标。")
+        matrix=list(mat)
+        # The direction of a selected map road may differ from the driven layout.
+        if kind != "hotspot":
+            x,z=matrix[12],matrix[14]
+            near=min(range(len(track.centerline)-1),key=lambda i:(track.centerline[i][0]-x)**2+(track.centerline[i][2]-z)**2)
+            a,b=track.centerline[near:near+2]
+            if matrix[8]*(b[0]-a[0])+matrix[10]*(b[2]-a[2])<0:
+                for j in (0,1,2,8,9,10):
+                    matrix[j] = -matrix[j]
+        markers[target]=matrix
+    if (scene or {}).get("session_type")=="practice":
+        markers={k:v for k,v in markers.items() if not k.startswith(("AC_AB_","AC_TIME_"))}
     return markers
 
 
@@ -122,6 +141,17 @@ def _ui_information(track, metadata, artwork):
           "length": str(round(metres)), "width": f"{track.width:g}", "pitboxes": "1"}
     if not track.closed and mode != "free_roam":
         ui["run"] = "point-to-point"
+    session=scene.get("session_type","auto")
+    if session=="practice":
+        ui.pop("run",None)
+        ui["description"] += " 自由练习。"
+    elif session=="timed":
+        ui["tags"].append("timed")
+        ui["description"] += " 启用计时门。"
+    hotspot=scene.get("layout_points",{}).get("hotspot")
+    if hotspot:
+        lat,lon=hotspot["wgs84"]
+        ui["description"] += f" 地图热点 {lat:.6f}, {lon:.6f}。"
     return {"ui_track.json": json.dumps(ui, ensure_ascii=False, indent=2) + "\n",
             "outline.png": artwork["outline"], "preview.png": artwork["poster"]}
 
@@ -156,7 +186,7 @@ def export_ac(track, destination, track_id=None, *, layouts=None, progress=None,
         markers = {}
         for key, layout in layouts.items():
             marker_file = f"markers_{key}.kn5"
-            layout_markers[marker_file] = _markers(layout)
+            layout_markers[marker_file] = _markers(layout,(metadata or {}).get("scene"))
             entries[f"models_{key}.ini"] = _models_ini(scene_name, marker_file)
             entries[f"{key}/data/surfaces.ini"] = _surfaces(track.meshes)
             atlas = artwork if key == "outbound" and artwork else render_maps(layout, metadata, progress=progress)
@@ -165,7 +195,7 @@ def export_ac(track, destination, track_id=None, *, layouts=None, progress=None,
             entries[f"{key}/data/map.ini"] = atlas["map_ini"]
             entries.update({f"ui/{key}/{name}": data for name, data in info.items()})
     else:
-        markers = _markers(track)
+        markers = _markers(track,(metadata or {}).get("scene"))
         atlas = artwork or render_maps(track, metadata, progress=progress)
         entries = {"models.ini": _models_ini(scene_name), "data/surfaces.ini": _surfaces(track.meshes),
                    "map.png": atlas["minimap"], "data/map.ini": atlas["map_ini"],

@@ -147,8 +147,8 @@
 .empty-results>svg.icon {width:56px;height:56px;border-radius:15px;background:var(--blue-pale);color:var(--blue);padding:13px}
 .empty-results p {max-width:33em;line-height:1.55}
 .result-heading,.project-actions {flex-wrap:wrap}
-.job-picker {display:flex;align-items:center;gap:7px;font-size:12px;color:var(--copy-secondary)}
-.job-picker select {max-width:260px}
+.job-picker {display:flex;align-items:center;gap:7px;max-width:100%;white-space:nowrap;font-size:12px;color:var(--copy-secondary)}
+.job-picker select {width:auto;min-width:0;max-width:260px}
 .project-actions {margin-bottom:10px}
 .viewer-wrap {border-radius:13px;background:var(--soft);border:1px solid var(--line)}
 .viewer-label,.viewer-wrap>button {color:#fff;background:#1c2735e8;border-color:#7c899866}
@@ -338,3 +338,15 @@ dialog::backdrop {background:rgb(22 31 43 / 39%)}
   .mode {height:53px}
   .form-section {margin-top:10px}
 }
+.task-list {display:flex;gap:8px;overflow:auto;padding:2px 2px 8px;margin:0 0 12px}
+.task-list button {flex:0 0 auto;max-width:220px;min-width:108px;text-align:left;display:grid;gap:4px;padding:8px 12px;border:1px solid var(--control-line);border-radius:9px;background:var(--panel);color:var(--copy)}
+.task-list strong {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px}
+.task-list small,.result-status p {color:var(--copy-secondary);font-size:12px}
+.task-list [aria-pressed=true] {background:var(--accent-pale);border-color:var(--brand)}
+.result-status {padding:18px 20px;border:1px solid var(--line);border-radius:12px;background:var(--panel);max-width:720px}
+.result-progress {display:flex;align-items:center;justify-content:space-between;gap:10px}
+.result-status progress {display:block;width:100%;height:7px;margin-top:12px;accent-color:var(--brand)}
+.result-status p {margin:9px 0 14px}
+.result-status .header-controls {justify-content:flex-start}
+.construction-head .header-controls {display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px}
+#agent-page {text-decoration:none;white-space:nowrap}

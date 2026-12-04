@@ -174,6 +174,8 @@ def _resolved_controls(route: Route, projection: _Projection, closed: bool,
 
 
 def _rounded_vertices(points: list[Vec3], settings: Settings, progress=None) -> list[Vec3]:
+    from .backend.road_corridor import _bend
+
     output = []
     for index, control in enumerate(points):
         if index % 512 == 0:
@@ -186,20 +188,21 @@ def _rounded_vertices(points: list[Vec3], settings: Settings, progress=None) -> 
         incoming_x, incoming_z = (control[0] - before[0]) / inbound, (control[2] - before[2]) / inbound
         outgoing_x, outgoing_z = (after[0] - control[0]) / outbound, (after[2] - control[2]) / outbound
         similarity = incoming_x * outgoing_x + incoming_z * outgoing_z
-        if similarity > 0.9992:
-            output.append(control)
-            continue
         if similarity < -0.9995:
             raise ValueError("线路含几乎原路返回的尖角。请先把折返点改成有半径的回转弯。")
-        trim = min(0.38 * inbound, 0.38 * outbound, 1.5 * settings.width + 1.0)
-        begin = _lerp(control, before, trim / inbound)
-        end = _lerp(control, after, trim / outbound)
-        segments = max(2, min(18, math.ceil(2 * trim / 0.85)))
-        for step in range(segments + 1):
-            portion = step / segments
-            front = _lerp(begin, control, portion)
-            back = _lerp(control, end, portion)
-            output.append(_lerp(front, back, portion))
+        xz = [(p[0], p[2]) for p in (before, control, after)]
+        arc = _bend(*xz, settings.width, None)
+        if len(arc) == 1:
+            output.append(control)
+            continue
+        cross=incoming_x*outgoing_z-incoming_z*outgoing_x
+        for x, z in arc:
+            dx,dz=x-control[0],z-control[2]
+            inbound_metres=(dx*outgoing_z-dz*outgoing_x)/cross
+            outbound_metres=(incoming_x*dz-incoming_z*dx)/cross
+            y = (control[1] + inbound_metres*(control[1]-before[1])/inbound
+                 + outbound_metres*(after[1]-control[1])/outbound)
+            output.append((x, y, z))
     if settings.closed:
         output.append(output[0])
     return output
@@ -212,10 +215,30 @@ def _sample(points: list[Vec3], settings: Settings) -> tuple[Vec3, ...]:
         raise ValueError("线路水平长度不足 1 米。")
     count = max(4 if settings.closed else 2, math.ceil(length / max(0.20, settings.spacing)))
     count = min(count, 16_000)
+    anchors = [0.]
+    # Respect the requested spacing on straights. Keep curved geometry even at
+    # the quick preset so a long straight cannot decimate its neighbouring bend.
+    for i in range(1, len(points)-1):
+        a,b,c = points[i-1:i+2]
+        left = (b[0]-a[0], b[2]-a[2])
+        right = (c[0]-b[0], c[2]-b[2])
+        angle = math.atan2(left[0]*right[1]-left[1]*right[0], left[0]*right[0]+left[1]*right[1])
+        if (abs(angle) > math.radians(.20) and source_distances[i]-anchors[-1] >= .10
+                and length-source_distances[i] >= .10):
+            anchors.append(source_distances[i])
+    anchors.append(length)
+    stations = []
+    interval = length/count
+    for start, end in zip(anchors, anchors[1:]):
+        divisions = max(1, math.ceil((end-start)/interval))
+        stations.extend(start+(end-start)*i/divisions for i in range(divisions))
     sampled = []
     source_index = 1
-    for index in range(count):
-        station = index * length / count
+    last_station = -1.
+    for station in stations:
+        if station - last_station < .05 or length-station < .05:
+            continue
+        last_station = station
         while source_distances[source_index] <= station:
             source_index += 1
         low, high = source_distances[source_index - 1:source_index + 1]
@@ -513,6 +536,28 @@ def build_track(route: Route, settings: Settings, height_tiles=(), *, progress=N
             if any(height is None for height in heights):
                 elevation_source += " · 缺口按线路插值"
     update(progress, 22, "正在核对道路相交")
+    if not flat and elevation_info is not None:
+        surveyed = has_route_height or bool(tiles) and "HGT" in elevation_source
+        elevation_info.update(elevation_datum_m=datum if surveyed else None, road_material="asphalt")
+        if surveyed:
+            raw = [[s,p.elevation] for s,p in zip(_chain([projection.planar(p) for p in route.points],math.dist),
+                                                  route.points) if p.elevation is not None]
+            if not raw:
+                raw = [[s,p[1]+datum] for s,p in zip(_chain(line,_horizontal),line)]
+            raw_heights = [p[1] for p in raw]
+            elevation_info.update(source_elevation_range_m=[min(raw_heights),max(raw_heights)],
+                                  source_elevation_point_count=len(raw),source_elevation_profile_m=raw)
+    if not flat:
+        import numpy as np
+        from .backend.terrain_profile import vertical_curve
+
+        lengths = _chain(line, _horizontal)
+        count = min(60000, max(2, math.ceil(lengths[-1]/2.)))
+        grid = np.linspace(0., lengths[-1], count+1)
+        heights = np.interp(grid, lengths, [p[1] for p in line])
+        profile = vertical_curve(heights, lengths[-1]/count, settings.closed)
+        ys = np.interp(lengths, grid, profile)
+        line = tuple((x, float(y), z) for (x,_,z),y in zip(line,ys))
     _check_at_grade_crossings(line, settings, progress)
     reference = line
     if flat:

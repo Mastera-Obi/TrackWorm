@@ -1,24 +1,30 @@
 import {icon,renderIcons} from './icons.js';
 import {studioPreferences} from './workspace.js';
 import {mapSettings} from './settings.js';
+import {drawElevation} from './elevation.js';
 import {snapshotCache} from './map-snapshot.js';
 import {drawingEditor} from './drawing.js';
 import {createMap} from './map.js';
 import {projectLibrary} from './projects.js';
 import {constructionDisplay} from './construction.js';
+import {buildQueue} from './jobs-ui.js';
+import {navigationEditor} from './navigation.js';
+import {layoutPointEditor,pointTypes} from './layout-points.js';
+import {roadSectionEditor} from './road-section.js';
 
 const el = id => document.getElementById(id);
 const modeNames = {route:'A/B 路线',roundtrip:'往返路线',area:'区域路网',terrain:'纯地形'};
 const pointName = {a:'起点 A',b:'终点 B'};
 const state = {mode:'route',tool:'a',activePoint:'a',points:{a:null,b:null},bounds:null,preview:null,
-  jobs:new Map(),job:null,project:null,draft:null,monitor:null,view:'map',config:null,map:null,terrain:true};
-let controls,drawing,snapshots,preferences,editProject=null,editToken=null,lastMapBuild=null;
-let previewCounter=0,routeController,searchCounter=0,pollTimer,viewer,viewerKey=null,viewerVersion=0,toastTimer,library,construction,openSequence=0,routeTimer,polling=false;
+  jobs:new Map(),job:null,project:null,draft:null,view:'map',config:null,map:null,terrain:true};
+let controls,drawing,snapshots,preferences,editProject=null,editToken=null,lastMapBuild=null,queue,navigation,layoutPoints,roadSection;
+const previewClient=crypto.randomUUID();
+let routeKey=null,routeChoice=0,restoredChoice=null,routeOptions=[],routeProblem=null,issuedPreview=null;
+let previewCounter=0,routeController,searchCounter=0,viewer,viewerKey=null,viewerVersion=0,viewerAbort=null,outputJob=null,toastTimer,library,construction,openSequence=0,routeTimer;
 const activeStatuses=new Set(['queued','running','cancelling','canceling','cancel_requested']);
 const statusNames={queued:'已排队',running:'构建中',cancelling:'取消中',canceling:'取消中',cancel_requested:'取消中',cancelled:'已取消',canceled:'已取消',ready:'已完成',error:'构建失败'};
 const current=()=>state.project || state.jobs.get(state.job);
 const active=job=>job && activeStatuses.has(job.status);
-const cancelled=job=>job.status==='cancelled'||job.status==='canceled';
 const map = () => state.map;
 const coord = p => p.map(n=>Number(n).toFixed(6)).join(', ');
 const dist = n => n >= 1000 ? (n/1000).toFixed(2)+' km' : Math.round(n)+' m';
@@ -37,7 +43,7 @@ async function request(url,options={}) {
     throw new Error('与本机服务的连接中断，请检查工作台是否仍在运行。');
   }
   const data=await res.json().catch(()=>({}));
-  if(!res.ok) {const error=new Error(data.error || data.message || '请求失败（HTTP '+res.status+'）');error.status=res.status;throw error;}
+  if(!res.ok) {const error=new Error(data.error || data.message || '请求失败（HTTP '+res.status+'）');error.status=res.status;error.details=data.details;throw error;}
   return data;
 }
 const post = (url,body,signal)=>request(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal});
@@ -59,7 +65,9 @@ function setTool(tool) {
   }
   const message=tool==='polygon'?'依次点选边界顶点，最后点击完成':tool==='manual'?'依次点选起点、途经点和终点':tool==='pan' ? (state.mode==='route'?'拖动平移地图 · 拖动 A/B 标记可调整位置':state.bounds?'拖动顶点调整范围 · 可在左侧重画':'拖动平移地图 · 点击左侧绘制边界')
     : tool==='draw'?'按住并拖动鼠标，框选生成范围':'单击地图设置'+pointName[tool]+' · 拖动地图可平移';
-  el('instruction-text').textContent=message;drawing?.syncHud();
+  el('instruction-text').textContent=tool.startsWith('layout-')?'单击地图设置'+pointTypes[tool.slice(7)].name:tool==='via'?'单击地图添加途经点':message;
+  el('add-via').setAttribute('aria-pressed',String(tool==='via'));drawing?.syncHud();
+  layoutPoints?.paint();
 }
 function clearResults() {
   searchCounter++;
@@ -79,50 +87,95 @@ function setPoint(k,pos,name=null,dragged=false) {
   }
   feedback('build-message','');planRoute();
 }
-async function routeRequest(payload,signal){
-  for(let attempt=0;;attempt++){
-    try{return await post('/api/route',payload,signal);}
-    catch(e){if(e.status!==429||attempt===6||signal.aborted)throw e;await new Promise(done=>setTimeout(done,Math.min(2500,500*(attempt+1))));signal.throwIfAborted();}
+function chooseRoute(choice){if(choice!==routeChoice||!state.preview)planRoute(choice);}
+function paintAlternatives(options,choice){
+  routeOptions=options;map()?.alternatives(options,choice);
+  const box=el('route-alternatives');box.replaceChildren();box.hidden=options.length<2;
+  if(box.hidden)return;
+  for(const option of options){
+    const button=document.createElement('button');button.type='button';
+    button.dataset.choice=String(option.choice);button.setAttribute('aria-pressed',String(option.choice===choice));
+    const title=option.label||'路线 '+(option.choice+1);
+    button.textContent=title+(Number.isFinite(option.length_m)?' · '+dist(option.length_m):'');
+    button.onclick=()=>chooseRoute(option.choice);box.append(button);
   }
 }
-async function planRoute() {
-  const version=++previewCounter;
-  routeController?.abort();routeController=new AbortController();
-  clearInterval(routeTimer);state.preview=null;map()?.route(null);paintCoverage();el('retry-route').hidden=true;el('stop-route').hidden=true;
-  if(drawing.manual()){
-    const points=drawing.pathPoints();
-    if(points.length<2){feedback('route-feedback',points.length?'已选 A，继续点选途经点和 B。':'');return;}
-    const payload={mode:state.mode};
-    try{drawing.capture(payload,false);}catch(e){feedback('route-feedback',e.message,true);return;}
-    feedback('route-feedback','正在沿本地机动车路网连接控制点…');
+const pinLabel=(i,count)=>i===0?'A':i===count-1?'B':'途经点 '+i;
+function disconnected(error,pins){
+  const detail=error.details,failed=detail?.failed_leg,leg=detail?.legs?.[failed-1];
+  const from=leg?.from??failed-1,to=leg?.to??failed;
+  map()?.partial(detail,pins[from],pins[to]);
+  if(!Number.isInteger(failed)||failed<1||!pins[from]||!pins[to])return error.message;
+  const prefix=(detail.direction||leg?.direction)==='return'?'返程':'';
+  return prefix+'第 '+failed+' 段（'+pinLabel(from,pins.length)+' → '+pinLabel(to,pins.length)+'）未连通。'+error.message+' 可拖动或删除该段的控制点后重新计算。';
+}
+function routeDelay(ms,signal){
+  return new Promise((done,fail)=>{
+    signal.throwIfAborted();
+    const abort=()=>{clearTimeout(timer);fail(signal.reason);};
+    const timer=setTimeout(()=>{signal.removeEventListener('abort',abort);done();},ms);
+    signal.addEventListener('abort',abort,{once:true});
+  });
+}
+async function routeRequest(payload,signal){
+  for(let attempt=0;;attempt++){
+    issuedPreview=payload.preview_revision;
     try{
-      await new Promise(done=>setTimeout(done,240));if(version!==previewCounter)return;
-      const data=await routeRequest(payload,routeController.signal);
-      if(version!==previewCounter)return;
-      state.preview=data;map()?.route(data.map);paintCoverage();
-      const length=(data.lengths_m || []).reduce((a,b)=>a+b,0);
-      feedback('route-feedback','道路走线 · '+points.length+' 个控制点'+(length?' · '+dist(length):''));
-    }catch(error){if(version===previewCounter&&error.name!=='AbortError'){el('retry-route').hidden=false;feedback('route-feedback','暂未连通实际车道。'+error.message,true);}}
-    return;
+      const result=await post('/api/route',payload,signal);
+      if(issuedPreview===payload.preview_revision)issuedPreview=null;
+      return result;
+    }catch(e){
+      if(!signal.aborted&&issuedPreview===payload.preview_revision)issuedPreview=null;
+      if(e.status!==429||attempt>=3||signal.aborted)throw e;
+      await routeDelay(350*(attempt+1),signal);
+    }
   }
-  const {a,b}=state.points;
-  if(state.mode!=='route'||!a||!b){feedback('route-feedback','');return;}
-  const started=performance.now(),direction=checked('roundtrip')?'去程和返程':'去程';
-  const pending=()=>{const s=Math.floor((performance.now()-started)/1000);feedback('route-feedback','正在查询'+direction+'道路 · '+s+' 秒'+(s>=8?'。可继续编辑地图或先保存草稿。':''));};
+}
+function cancelIssuedPreview(){
+  const revision=issuedPreview;if(revision===null)return;
+  issuedPreview=null;
+  post('/api/route/cancel',{preview_client:previewClient,preview_revision:revision},AbortSignal.timeout(4000)).catch(()=>{});
+}
+async function planRoute(choice){
+  const version=++previewCounter;routeController?.abort();routeController=new AbortController();
+  const signal=routeController.signal,manual=drawing.manual(),pins=manual?drawing.pathPoints():navigation.points();
+  clearInterval(routeTimer);state.preview=null;routeProblem=null;map()?.route(null);paintCoverage();
+  el('retry-route').hidden=true;el('stop-route').hidden=true;
+  const payload={mode:state.mode,route_mode:manual?'manual':'navigation'};
+  if(manual){
+    if(pins.length<2){cancelIssuedPreview();routeKey=null;paintAlternatives([],0);feedback('route-feedback',pins.length?'已选 A，继续点选途经点和 B。':'');return;}
+    try{drawing.capture(payload,false);}catch(e){cancelIssuedPreview();paintAlternatives([],0);feedback('route-feedback',e.message,true);return;}
+  }else{
+    const {a,b}=state.points;
+    if(state.mode!=='route'||!a||!b){cancelIssuedPreview();routeKey=null;paintAlternatives([],0);feedback('route-feedback','');return;}
+    Object.assign(payload,{start:a.pos,end:b.pos,waypoints:navigation.waypoints(),roundtrip:checked('roundtrip')});
+  }
+  const key=JSON.stringify(payload);
+  if(routeKey!==key){routeKey=key;routeChoice=restoredChoice??0;restoredChoice=null;paintAlternatives([],routeChoice);}
+  if(Number.isInteger(choice)&&!manual){routeChoice=choice;paintAlternatives(routeOptions,choice);}
+  if(!manual)payload.route_choice=routeChoice;
+  payload.preview_client=previewClient;payload.preview_revision=version;
+  const started=performance.now(),amount=pins.length-1;
+  const pending=()=>{const s=Math.floor((performance.now()-started)/1000);
+    const step=manual?'正在沿机动车道路连接 '+amount+' 段走线':payload.roundtrip?'正在查询去程和返程道路':'正在查询去程道路';
+    feedback('route-feedback',step+' · '+s+' 秒'+(s>=8?'。可继续编辑地图或先保存草稿。':''));};
   pending();el('stop-route').hidden=false;routeTimer=setInterval(pending,1000);
-  try {
-    const signal=routeController.signal,payload={start:a.pos,end:b.pos,roundtrip:checked('roundtrip')};
-    const data=await routeRequest(payload,signal);
-    if(version!==previewCounter)return;
+  try{
+    await routeDelay(180,signal);
+    const data=await routeRequest(payload,signal);if(version!==previewCounter)return;
     state.preview=data;map()?.route(data.map);paintCoverage();
-    const lengths=data.lengths_m || [];
-    const props=data.map?.features?.[0]?.properties || {},raw=data.provider || props.provider || props.route_source;
-    const provider=typeof raw==='string'?(/routing\.openstreetmap\.de/.test(raw)?'FOSSGIS / OSRM':raw):
-      raw?.host==='routing.openstreetmap.de'?'FOSSGIS / OSRM':raw?.provider || raw?.name || raw?.label || (raw?'FOSSGIS / OSRM':'');
-    feedback('route-feedback',(lengths.length?lengths.map((n,i)=>(i?'返程 ':'去程 ')+dist(n)).join('  ·  '):'道路路线已就绪')+(provider?' · '+provider:''));
-  } catch(error) {
-    if(version!==previewCounter||error.name==='AbortError')return;
-    el('retry-route').hidden=false;feedback('route-feedback','路线预览失败。'+error.message,true);
+    if(!manual)paintAlternatives(data.alternatives||[],routeChoice);
+    const lengths=data.lengths_m||[];
+    const raw=data.provider||data.map?.features?.[0]?.properties?.route_source;
+    const provider=typeof raw==='string'?raw:raw?.provider||raw?.name||raw?.host;
+    const text=manual?'道路走线 · '+pins.length+' 个控制点'+(lengths.length?' · '+dist(lengths[0]):''):
+      lengths.map((n,i)=>(i?'返程 ':'去程 ')+dist(n)).join(' · ')||'道路路线已就绪';
+    feedback('route-feedback',text+(provider?' · '+provider:''));
+  }catch(error){
+    if(version!==previewCounter||signal.aborted)return;
+    const message=disconnected(error,pins);
+    if(Number.isInteger(error.details?.failed_leg))routeProblem=message;
+    el('retry-route').hidden=false;feedback('route-feedback',message,true);
   }finally{if(version===previewCounter){clearInterval(routeTimer);el('stop-route').hidden=true;}}
 }
 function updateBounds(values,fit=false){drawing.setBounds(values,fit);}
@@ -149,6 +202,7 @@ function switchMode(value) {
   el('map-mode').textContent=route?(drawing.manual()?'A/B 自定义走线':modeNames[navigatedRoundtrip()?'roundtrip':'route']):value==='area'?(drawing.manual()?'区域 · 指定走线':'区域 · 自由漫游'):modeNames[value];
   el('format-hint').textContent=terrain?'TWPROJ 工程':'TWPROJ 工程 · AC ZIP';
   controls.updateVisibility();editControls();
+  roadSection?.paint();
   const picking=route&&drawing.manual()?(drawing.pathPoints().length?'pan':'manual'):route?(state.points.a?(state.points.b?'pan':'b'):'a'):(state.bounds&&!drawing.choosingPolygon()?'pan':'polygon');
   setTool(picking);
   for(const k of ['a','b'])map()?.endpoint(k,route&&!drawing.manual()?state.points[k]?.pos:null);
@@ -174,6 +228,9 @@ function choosePlace(target,item) {
   if(state.mode==='route'&&!drawing.manual())for(const k of ['a','b']) {
     const btn=document.createElement('button');btn.textContent='设为'+pointName[k];btn.onclick=()=>setPoint(k,pos,item.name);actions.append(btn);
   }
+  if(state.mode==='route'||drawing.manual()){
+    const via=document.createElement('button');via.textContent='途经这里';via.onclick=()=>{clearResults();insertVia(pos,item.name);};actions.append(via);
+  }
   const done=document.createElement('button');done.textContent='完成';done.onclick=clearResults;actions.append(done);container.append(actions);
 }
 async function search(target) {
@@ -193,7 +250,7 @@ async function search(target) {
   }catch(error){if(seq===searchCounter)note(container,error.message);}
 }
 function settings() {
-  const values={...controls.read(),scenery_assets:el('scenery-assets').value,vegetation:checked('vegetation'),guardrails:state.mode!=='terrain' && checked('guardrails')};
+  const values={...controls.read(),...layoutPoints.read(),...(state.mode==='terrain'?{}:roadSection.read()),scenery_assets:el('scenery-assets').value,vegetation:checked('vegetation'),guardrails:state.mode!=='terrain' && checked('guardrails')};
   if(values.scenery_assets==='auto'&&el('asset-track').value)values.asset_track=el('asset-track').value;
   for(const [input,key] of [['road-width','road_width'],['road-spacing','road_spacing'],['terrain-spacing','terrain_spacing']]) {
     if(state.mode==='terrain'&&input.startsWith('road'))continue;
@@ -237,6 +294,7 @@ function jobTitle() {
 }
 async function mapRequest(draft=false,saveEditing=false) {
     if(!map())throw new Error('地图服务尚未就绪。');
+    const target=!draft&&!checked('build-copy')?editProject:null,token=editToken;
     const formats=state.mode==='terrain'?['project']:['project','ac'];
     if(checked('export-obj'))formats.push('obj');
     if(checked('export-fbx'))formats.push('fbx');
@@ -246,9 +304,11 @@ async function mapRequest(draft=false,saveEditing=false) {
       if(!input.validity.valid){el('advanced').open=true;throw new Error('请检查高级参数的取值。');}
       (key.endsWith('padding')?value:value.settings)[key]=key==='max_grade'?input.valueAsNumber/100:input.valueAsNumber;
     }
+    if(!draft&&routeProblem&&(state.mode==='route'||drawing.manual()))throw Error(routeProblem);
     drawing.capture(value,draft,saveEditing);
     if(state.mode==='route'&&!drawing.manual()) {
       value.route_mode='navigation';
+      value.waypoints=navigation.waypoints();value.route_choice=routeChoice;
       for(const k of ['a','b']) {
         const point=state.points[k],text=el('input-'+k).value.trim();
         if(!point || text!==(point.name || coord(point.pos))) {
@@ -266,21 +326,31 @@ async function mapRequest(draft=false,saveEditing=false) {
       if(checked('roundtrip'))value.mode='roundtrip';
     }
     await snapshots.attach(value);
-    if(!draft&&editProject&&!checked('build-copy')){value.project_id=editProject;if(editToken)value.revision_token=editToken;}
+    if(target){value.project_id=target;if(token)value.revision_token=token;}
     return value;
 }
 async function build() {
-  try {
+  const button=el('build-btn');if(button.disabled)return;
+  const navVersion=openSequence,recipeVersion=previewCounter;
+  const source=map()?.constructionSnapshot(),route=state.preview?.map;
+  button.disabled=true;feedback('build-message','正在提交构建…');
+  try{
     const value=await mapRequest();
-    const visual={request:value,route:state.preview?.map,map:map().constructionSnapshot()};
-    el('build-btn').disabled=true;feedback('build-message','正在提交构建…');
+    const visual={request:value,route,map:source};
     const data=await post('/api/jobs',value);
     if(!data.id)throw new Error('本机服务未返回任务编号。');
-    lastMapBuild=data.id;feedback('build-message','');addJob({...data,request:value,visual},value.name);
-  }catch(error){feedback('build-message',error.message,true);}finally{el('build-btn').disabled=false;}
+    const open=navVersion===openSequence&&recipeVersion===previewCounter;
+    if(open)lastMapBuild=data.id;
+    feedback('build-message','');addJob({...data,request:value,visual},value.name,open);
+  }catch(error){feedback('build-message',error.message,true);}finally{button.disabled=false;}
 }
 function editControls(){
   el('copy-row').hidden=!editProject;el('build-btn').querySelector('span').textContent=editProject&&!checked('build-copy')?'更新当前工程':state.mode==='terrain'?'生成地形':'生成赛道';
+  syncAgentLink();
+}
+function syncAgentLink(){
+  const j=current(),id=state.view==='map'?editProject:state.view==='results'&&j?.status==='ready'?(j.project_id||j.id):null;
+  el('agent-page').href=id?'/agent.html?project='+encodeURIComponent(id):'/agent.html';
 }
 function draftControls(){el('save-draft').textContent=state.draft?'更新草稿':'保存草稿';el('save-draft-as').hidden=!state.draft;}
 async function saveDraft(copy=false) {
@@ -298,7 +368,7 @@ function reuseProject(project){
   el('roundtrip').checked=r.mode==='roundtrip';state.terrain=r.terrain!==false;
   el('include-paths').checked=r.road_scope==='all';
   el('vegetation').checked=!!r.settings?.vegetation;el('guardrails').checked=!!r.settings?.guardrails;
-  el('road-width').value=r.settings?.road_width ?? '';controls.restore(r.settings);
+  el('road-width').value=r.settings?.road_width ?? '';controls.restore(r.settings);layoutPoints.restore(r.settings);
   for(const key of ['smoothing','side_blend','scene_padding','network_padding'])el(key.replace('_','-')).value=(key.endsWith('padding')?r:r.settings)?.[key] ?? '';
   el('max-grade').value=Number.isFinite(r.settings?.max_grade)?Number((r.settings.max_grade*100).toFixed(6)):'';
   el('road-environment').value=r.settings?.road_environment || 'auto';
@@ -306,15 +376,18 @@ function reuseProject(project){
   el('scenery-assets').value=r.settings?.scenery_assets==='bundled'?'bundled':'auto';
   selectAssetTrack(r.settings?.asset_track || '');
   el('width-compensation').value=r.settings?.width_compensation ?? '';
+  roadSection.restore(r.settings);
   const formats=r.formats || project.files?.map(f=>f.format) || [];
   el('export-obj').checked=formats.includes('obj');el('export-fbx').checked=formats.includes('fbx');
   pointValue('a',r.route_mode!=='manual'&&Array.isArray(r.start)?{pos:r.start}:null);pointValue('b',r.route_mode!=='manual'&&Array.isArray(r.end)?{pos:r.end}:null);
   if(typeof r.start==='string')el('input-a').value=r.start;if(typeof r.end==='string')el('input-b').value=r.end;
+  navigation.restore(r.route_mode==='manual'?[]:r.waypoints);routeKey=null;restoredChoice=Number.isInteger(r.route_choice)?r.route_choice:0;
   drawing.restore(r);switchMode(r.mode==='roundtrip'?'route':r.mode);map()?.fit(false);
   feedback('build-message',draft?'正在编辑草稿「'+project.name+'」。':'已载入工程的地图范围和构建参数。');
 }
 function showView(view) {
   ++openSequence;state.view=view;
+  syncAgentLink();
   const highlight=view==='construction'?'results':view==='results'&&state.project?'projects':view;
   for(const id of ['map','results','projects','construction'])el(id+'-view').hidden=id!==view;
   document.querySelector('.inspector').hidden=view!=='map';
@@ -322,92 +395,44 @@ function showView(view) {
     const tab=el(id+'-tab');tab.classList.toggle('active',id===highlight);
     if(id===highlight)tab.setAttribute('aria-current','page');else tab.removeAttribute('aria-current');
   }
-  renderMonitor();if(view!=='construction')construction?.hide();
-  if(view==='results'){library.checkOnOpen();renderJob();}else stopViewer();
+  if(view!=='construction')construction?.hide();
+  if(view!=='results'){stopViewer();outputJob=null;}
+  if(view==='results')library.checkOnOpen();
+  queue?.paint();
   if(view==='map')requestAnimationFrame(()=>map()?.resize());
   if(view==='projects')library.refresh();
-  if(view==='construction'&&active(current()))construction.update(current());
+  if(view==='results'&&!state.project)queue?.refresh();
 }
 async function openProject(id){
   const seq=++openSequence,data=await request('/api/projects/'+encodeURIComponent(id));if(seq!==openSequence)return;
   if(data.status==='draft'){reuseProject(data);return;}
   state.project=data;showView('results');
 }
-function addJob(data,name) {
-  const job={...data,name,status:data.status || 'queued'};
-  state.jobs.set(job.id,job);state.project=null;state.monitor=job.id;state.job=job.id;el('job-count').textContent=String(state.jobs.size);
-  job.displayOrder=state.jobs.size;const option=document.createElement('option');option.value=job.id;option.textContent=name+' · 第 '+job.displayOrder+' 次构建';el('job-select').prepend(option);
-  el('job-select').value=job.id;renderMonitor();showView(active(job)?'construction':'results');schedulePoll(0);
-}
-function schedulePoll(wait) {
-  clearTimeout(pollTimer);
-  if(![...state.jobs.values()].some(active))return;
-  pollTimer=setTimeout(poll,wait);
-}
-async function poll() {
-  if(polling)return;polling=true;
-  const pending=[...state.jobs.values()].filter(active);let refreshLibrary=false;
-  await Promise.all(pending.map(async job=>{
-    const version=job.cancelVersion || 0;
-    try{const data=await request('/api/jobs/'+encodeURIComponent(job.id));if(version!==(job.cancelVersion || 0))return;Object.assign(job,data);job.connectionError=null;if(data.status==='ready'){if(!job.request){try{const saved=await request('/api/projects/'+encodeURIComponent(job.project_id || job.id));job.request=saved.request;job.revision_token=saved.revision_token;}catch{/* Downloads remain available when the library is offline. */}}
-      if(editProject===(job.project_id||job.id))editToken=job.id;
-      for(const other of state.jobs.values()){if(other.id!==job.id&&other.status==='ready'&&(other.project_id || other.id)===(job.project_id || job.id)){const opt=[...el('job-select').options].find(o=>o.value===other.id);if(opt)opt.hidden=true;}}refreshLibrary=true;if(lastMapBuild===job.id){editProject=job.project_id || job.id;editToken=job.id;if(state.draft===editProject){state.draft=null;draftControls();}lastMapBuild=null;el('build-copy').checked=false;editControls();}}
-      if(active(job) && data.geometry_revision>0 && data.geometry_revision!==(job.loadedGeometry || 0))loadGeometry(job,data.geometry_revision);}
-    catch(error){if(error.status===404){try{const saved=await request('/api/projects/'+encodeURIComponent(job.id));Object.assign(job,saved);job.persisted=true;}catch{job.status='error';job.error=error.message;}}else job.connectionError=error.message;}
-  }));
-  polling=false;renderMonitor();
-  if(state.view==='construction'){const job=current();if(active(job))construction.update(job);else showView('results');}
-  if(state.view==='results')renderJob();
-  if(refreshLibrary&&state.view==='projects')library.refresh();
-  schedulePoll(state.view==='construction'?450:850);
-}
-async function loadGeometry(job,revision){
-  if(job.loadingGeometry)return;
-  job.loadingGeometry=true;
-  try{const live=await request('/api/jobs/'+encodeURIComponent(job.id)+'/geometry');
-    job.visual={...job.visual,request:job.request,live:{...job.visual?.live,...live}};job.loadedGeometry=revision;
-    if(state.view==='construction'&&current()===job&&active(job))construction.update(job);
-  }catch{/* The next status poll retries the current revision. */}finally{job.loadingGeometry=false;}
-}
-function renderMonitor(){
-  const jobs=[...state.jobs.values()],chosen=state.jobs.get(state.monitor),live=jobs.filter(active);
-  const job=active(chosen)?chosen:live.find(j=>j.status==='running')||live[0]||chosen;
-  el('build-monitor').hidden=!job||(!live.length&&job.status==='ready'&&state.view==='results'&&current()?.id===job.id);if(!job)return;
-  state.monitor=job.id;el('build-monitor').dataset.status=job.status;
-  el('monitor-name').textContent=job.name;el('monitor-state').textContent=statusNames[job.status] || job.status;
-  const text=job.connectionError || job.error || job.stage || statusNames[job.status] || '';
-  el('monitor-stage').textContent=text;el('monitor-stage').title=text;
-  const p=el('job-progress');if(Number.isFinite(job.progress))p.value=job.progress;else p.removeAttribute('value');
-  el('monitor-percent').textContent=Number.isFinite(job.progress)?Math.round(job.progress)+'%':'等待进度';
-  el('monitor-elapsed').textContent=Number.isFinite(job.elapsed_s)?'用时 '+Math.floor(job.elapsed_s/60)+'分 '+Math.floor(job.elapsed_s%60)+'秒':'';
-  el('cancel-job').hidden=!active(job);el('cancel-job').disabled=job.cancellable===false||!['queued','running'].includes(job.status)||job.sendingCancel;
-  el('cancel-job').textContent=job.sendingCancel||['cancelling','canceling','cancel_requested'].includes(job.status)?'正在取消…':'取消构建';
-  el('dismiss-monitor').hidden=!!live.length;
-  const select=el('monitor-select');select.hidden=live.length<2;
-  const signature=live.map(j=>j.id+':'+j.status).join('|');
-  if(select.dataset.signature!==signature){select.replaceChildren(...live.map(j=>new Option(j.name+' · '+statusNames[j.status],j.id)));select.dataset.signature=signature;}
-  select.value=job.id;
-}
-async function cancelJob(){
-  const job=state.jobs.get(state.monitor);if(!active(job)||job.sendingCancel)return;
-  job.sendingCancel=true;job.cancelVersion=(job.cancelVersion || 0)+1;renderMonitor();
-  if(state.view==='construction'&&current()===job)construction.update(job);
-  try{const data=await post('/api/jobs/'+encodeURIComponent(job.id)+'/cancel',{});++job.cancelVersion;Object.assign(job,data);if(!data.status)job.status='cancelling';}
-  catch(error){notify(error.message);}finally{job.sendingCancel=false;renderMonitor();if(state.view==='construction'){if(active(current()))construction.update(current());else showView('results');}schedulePoll(0);}
+function addJob(data,name,open=true){queue.add(data,name,open);}
+function rememberReady(job){
+  if(editProject===(job.project_id||job.id))editToken=job.id;
+  if(lastMapBuild===job.id){
+    editProject=job.project_id||job.id;editToken=job.id;lastMapBuild=null;
+    if(state.draft===editProject){state.draft=null;draftControls();}
+    el('build-copy').checked=false;editControls();
+  }
+  if(state.view==='projects')library.refresh();
 }
 function stopViewer() {
-  ++viewerVersion;viewer?.dispose();viewer=null;viewerKey=null;el('reset-view').hidden=true;
+  if(viewerKey===null)return;
+  ++viewerVersion;viewerAbort?.abort();viewerAbort=null;viewer?.dispose();viewer=null;viewerKey=null;el('reset-view').hidden=true;
 }
 async function loadViewer(job) {
-  if(viewerKey===job.id)return;
-  stopViewer();viewerKey=job.id;const version=viewerVersion;
-  // A pending renderer may still own the previous canvas until its fetch settles.
+  const key=job.preview_url || job.id;
+  if(viewerKey===key)return;
+  stopViewer();viewerKey=key;const version=++viewerVersion;
+  const abort=new AbortController();viewerAbort=abort;
   const old=el('preview-canvas'),canvas=old.cloneNode(false);old.replaceWith(canvas);
   el('viewer-message').textContent='正在载入三维网格…';
   try{
     const {showPreview}=await import('./viewer.js');
     if(version!==viewerVersion)return;
-    const next=await showPreview(canvas,job.preview_url || '/api/jobs/'+encodeURIComponent(job.id)+'/preview');
+    const next=await showPreview(canvas,job.preview_url || '/api/jobs/'+encodeURIComponent(job.id)+'/preview',abort.signal);
     if(version!==viewerVersion){next.dispose();return;}
     viewer=next;el('viewer-message').textContent='';el('reset-view').hidden=false;
   }catch(error){if(version===viewerVersion)el('viewer-message').textContent='三维预览暂时无法打开。'+error.message;}
@@ -458,31 +483,23 @@ function renderImages(job){
   el('minimap-caption').textContent=mode==='area'?(job.request?.route_mode==='manual'?'区域完整路网 · 指定走线见封面':'选区内的完整道路网络'):mode==='terrain'?'所选地形范围':'沿实际道路生成的路线';
 }
 function renderProfile(job) {
-  const box=el('profile-panel'),data=job.profile || [];
-  if(data.length<2 || !['absolute','relative'].includes(job.profile_reference)){box.hidden=true;return;}
-  const samples=data.filter(p=>Array.isArray(p)&&Number.isFinite(p[0])&&Number.isFinite(p[1]));
-  if(samples.length<2){box.hidden=true;return;}
-  let low=Infinity,high=-Infinity;for(const p of samples){low=Math.min(low,p[1]);high=Math.max(high,p[1]);}
-  const start=samples[0][0],length=samples.at(-1)[0]-start;
-  if(length<=0){box.hidden=true;return;}
-  const line=samples.map(p=>(1000*(p[0]-start)/length).toFixed(2)+','+(64-58*(p[1]-low)/Math.max(1,high-low)).toFixed(2)).join(' ');
-  el('profile-line').setAttribute('points',line);
-  el('profile-fill').setAttribute('points','0,68 '+line+' 1000,68');
-  const prefix=job.profile_reference==='absolute'?'海拔':'相对起点';
-  el('profile-range').textContent=prefix+' '+low.toFixed(1)+' 至 '+high.toFixed(1)+' m · '+dist(length);box.hidden=false;
+  drawElevation(job,el);
 }
 function renderJob() {
-  const job=current();el('empty-results').hidden=Boolean(job);el('result-detail').hidden=!job;if(!job)return;
+  const job=current();el('empty-results').hidden=Boolean(job);el('result-detail').hidden=!job;
+  syncAgentLink();
   el('result-page-title').textContent=state.project?'工程详情':'构建结果';el('back-to-projects').hidden=!state.project;
-  el('job-select-row').hidden=!!state.project||[...el('job-select').options].filter(o=>!o.hidden).length<2;el('job-select').value=job.id;el('job-name').textContent=job.name;
-  const ready=job.status==='ready',failed=job.status==='error';
+  if(!job){outputJob=null;stopViewer();return;}
+  el('job-name').textContent=job.name;
   el('job-indicator').className=job.status;
-  el('job-stage').textContent=job.connectionError || (failed?job.error:job.stage) || statusNames[job.status] || job.status;
-  el('open-folder').hidden=!ready;
-  library.paintAC();
-  if(ready && (job.preview_error||job.has_preview===false)){stopViewer();el('viewer-message').textContent=job.preview_error || '此工程没有保存三维预览，可下载已有文件。';}
-  else if(ready)loadViewer(job);
-  else {stopViewer();el('viewer-message').textContent=failed?'构建未完成。请查看上方错误信息。':cancelled(job)?'构建已取消，可返回地图调整参数。':'正在等待构建产物…';}
+  el('job-stage').textContent=job.connectionError || job.error || job.stage || statusNames[job.status] || job.status;
+  const ready=job.status==='ready'&&(state.project || job.hasDetail)&&!job.superseded;
+  el('result-output').hidden=!ready;el('result-status').hidden=!!ready;
+  if(!ready){outputJob=null;stopViewer();queue.paintSelected(job);return;}
+  if(outputJob===job)return;
+  outputJob=job;el('open-folder').hidden=false;library.paintAC();
+  if(job.preview_error||job.has_preview===false){stopViewer();el('viewer-message').textContent=job.preview_error || '此工程没有保存三维预览，可下载已有文件。';}
+  else loadViewer(job);
   const stats=job.scene || {},parts=[];
   if(Number.isFinite(stats.road_sections))parts.push('道路段 '+stats.road_sections.toLocaleString());
   if(Number.isFinite(stats.mesh_faces))parts.push('三角面 '+stats.mesh_faces.toLocaleString());
@@ -540,16 +557,18 @@ function renderAssetSources(stats) {
 }
 async function importFile(file) {
   if(!file)return;
+  const navVersion=openSequence;
   el('import-btn').disabled=true;notify('正在导入 '+file.name+'…');
   try{
     const data=await request('/api/import?name='+encodeURIComponent(file.name),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file});
-    if(data.id)addJob(data,file.name);
+    if(data.id)addJob(data,file.name,navVersion===openSequence);
     else if(data.config){
       editProject=null;lastMapBuild=null;state.draft=null;draftControls();
       state.config=data.config;clearResults();
       for(const k of ['a','b'])pointValue(k,null);
-      drawing.restore({});
-      showView('map');map().resetSource(data.config);map().loadOverlay(await request('/api/map-overlay'));switchMode(state.mode);notify('已加载 '+file.name);
+      drawing.restore({});navigation.restore();layoutPoints.restore();routeKey=null;restoredChoice=null;
+      if(navVersion===openSequence)showView('map');
+      map().resetSource(data.config);map().loadOverlay(await request('/api/map-overlay'));switchMode(state.mode);notify('已加载 '+file.name);
     }else throw new Error('服务未返回导入结果。');
   }catch(error){notify(error.message);}finally{el('import-btn').disabled=false;el('import-file').value='';}
 }
@@ -589,21 +608,29 @@ function setupAssetTrackChoices() {
   field.addEventListener('focus',load);
   el('ac-dialog').addEventListener('close',()=>{generation++;requested=false;if(field.getClientRects().length)load();});
 }
+function insertVia(pos,name=null){if(drawing.manual())drawing.insertVia(pos);else navigation.add(pos,name,true);}
 function setupUI() {
   setupAssetTrackChoices();
   controls=mapSettings();renderIcons();
   snapshots=snapshotCache({capture:()=>map()?.collectBasemap(),post,report:message=>{el('snapshot-status').textContent=message;}});
-  drawing=drawingEditor({state,map,setTool,refreshMode:switchMode,planRoute,feedback,notify});
+  navigation=navigationEditor({state,map,setTool,pointValue,planRoute,notify});
+  layoutPoints=layoutPointEditor({state,map,setTool});
+  roadSection=roadSectionEditor();
+  drawing=drawingEditor({state,map,setTool,refreshMode:switchMode,planRoute,feedback,notify,navigation});
   controls.loadMaterials(request).catch(error=>feedback('material-status','材质预览加载失败。'+error.message,true));
   preferences=studioPreferences({request,post,readRecipe:async()=>{if(state.view==='results'){const p=current();if(!p?.request)return null;return {...structuredClone(p.request),name:p.name,project_id:p.project_id || p.id,revision_token:p.revision_token || p.id};}const value=await mapRequest(true);if(editProject&&!checked('build-copy')){value.project_id=editProject;if(editToken)value.revision_token=editToken;}return value;},getProjectId:()=>state.view==='map'?editProject:state.view==='results'?(current()?.project_id || current()?.id):null,getProjectName:()=>state.view==='results'?current()?.name:state.view==='map'&&editProject?jobTitle():'',submitRecipe:async recipe=>{const job=await post('/api/jobs',recipe);addJob({...job,request:recipe},job.name || recipe.name || '自定义工程');},onAIJob:job=>addJob(job,job.name || 'AI 修改'),refreshLibrary:()=>{if(state.view==='projects')library.refresh();},notify});
   preferences.init();
   construction=constructionDisplay();
   library=projectLibrary({request,post,open:openProject,reuse:reuseProject,current,notify,
-    changed:p=>{if(p.removed){for(const [id,j] of state.jobs){if((j.project_id || id)!==p.id)continue;state.jobs.delete(id);[...el('job-select').options].find(o=>o.value===id)?.remove();if(state.job===id)state.job=null;if(state.monitor===id)state.monitor=null;}el('job-count').textContent=state.jobs.size;
-      if(!state.job || state.job===p.id)state.job=[...state.jobs.keys()].at(-1)||null;if(state.project?.id===p.id)state.project=null;if(editProject===p.id){editProject=null;editToken=null;editControls();}if(state.monitor===p.id)state.monitor=null;renderMonitor();return;}
-      for(const j of state.jobs.values())if((j.project_id||j.id)===p.id){j.name=p.name;const option=[...el('job-select').options].find(o=>o.value===j.id);if(option)option.textContent=p.name+' · 第 '+(j.displayOrder || 1)+' 次构建';}if(state.project?.id===p.id)Object.assign(state.project,p);renderMonitor();},
+    changed:p=>{
+      queue.projectChanged(p);
+      if(p.removed&&editProject===p.id){editProject=null;editToken=null;editControls();}
+      outputJob=null;queue.paint();
+    },
     addVersion:(id,name)=>addJob({id,status:'queued'},name)});
-  el('map-tab').onclick=()=>showView('map');el('results-tab').onclick=()=>{state.project=null;showView(active(current())?'construction':'results');};
+  queue=buildQueue({state,request,post,active,statusNames,showView,renderJob,construction,onReady:rememberReady,notify});
+  el('map-tab').onclick=()=>showView('map');
+  el('results-tab').onclick=el('construction-tasks').onclick=()=>{state.project=null;showView('results');};
   el('projects-tab').onclick=el('back-to-projects').onclick=()=>showView('projects');el('back-to-map').onclick=el('minimize-construction').onclick=()=>showView('map');
   for(const btn of document.querySelectorAll('[data-mode]'))btn.onclick=()=>{if(state.view!=='map')showView('map');switchMode(btn.dataset.mode);};
   for(const k of ['a','b']){
@@ -618,9 +645,10 @@ function setupUI() {
   el('include-terrain').onchange=e=>{state.terrain=e.target.checked;controls.updateVisibility();paintCoverage();};
   for(const id of ['terrain-coverage','corridor-radius','corridor-threshold'])el(id).oninput=paintCoverage;
   el('build-copy').onchange=editControls;
-  el('clear-points').onclick=()=>{clearResults();pointValue('a',null);pointValue('b',null);setTool('a');planRoute();feedback('build-message','');el('input-a').focus();};
-  el('swap-points').onclick=()=>{const {a,b}=state.points;pointValue('a',b);pointValue('b',a);setTool(!b?'a':!a?'b':'pan');planRoute();};
+  el('clear-points').onclick=()=>{clearResults();pointValue('a',null);pointValue('b',null);navigation.restore();navigation.paint();setTool('a');planRoute();feedback('build-message','');el('input-a').focus();};
+  el('swap-points').onclick=()=>{const {a,b}=state.points;pointValue('a',b);pointValue('b',a);navigation.reverse();setTool(!b?'a':!a?'b':'pan');planRoute();};
   el('sample-route').onclick=()=>{
+    navigation.restore();navigation.paint();
     pointValue('a',{name:'莲馨家园总站',pos:[22.5682958,114.1773556]});pointValue('b',{name:null,pos:[22.5650853,114.1709102]});
     clearResults();setTool('pan');showView('map');map()?.fit();planRoute();feedback('build-message','');
   };
@@ -628,14 +656,9 @@ function setupUI() {
   el('draw-bounds').onclick=()=>{showView('map');setTool('draw');};
   el('bounds-form').onsubmit=e=>{e.preventDefault();try{updateBounds(['s','w','n','e'].map(k=>el('bound-'+k).valueAsNumber),true);}catch(error){feedback('build-message',error.message,true);}};
   el('retry-route').onclick=planRoute;
-  el('stop-route').onclick=()=>{++previewCounter;routeController?.abort();clearInterval(routeTimer);el('stop-route').hidden=true;el('retry-route').hidden=false;feedback('route-feedback','已停止等待路线预览，地图选点已保留。');};
+  el('stop-route').onclick=()=>{++previewCounter;routeController?.abort();cancelIssuedPreview();clearInterval(routeTimer);el('stop-route').hidden=true;el('retry-route').hidden=false;feedback('route-feedback','已停止路线预览，地图选点已保留。');};
   el('pan-tool').onclick=()=>setTool('pan');el('select-tool').onclick=()=>state.mode==='route'&&!drawing.manual()?setTool(state.activePoint):drawing.pick();
   el('build-btn').onclick=build;el('save-draft').onclick=()=>saveDraft();el('save-draft-as').onclick=()=>saveDraft(true);
-  el('cancel-job').onclick=cancelJob;
-  el('monitor-select').onchange=e=>{state.monitor=e.target.value;renderMonitor();if(state.view==='construction'){state.job=state.monitor;state.project=null;construction.update(current());}};
-  el('monitor-details').onclick=()=>{state.job=state.monitor;state.project=null;showView(active(current())?'construction':'results');};
-  el('dismiss-monitor').onclick=()=>{state.monitor=null;renderMonitor();};
-  el('job-select').onchange=e=>{state.job=e.target.value;state.project=null;if(active(current()))showView('construction');else renderJob();};
   el('reset-view').onclick=()=>viewer?.reset();
   el('open-folder').onclick=async()=>{const j=current();if(!j)return;try{await post((state.project||j.persisted?'/api/projects/':'/api/jobs/')+encodeURIComponent(j.id)+'/open-folder',{});}catch(error){notify(error.message);}};
   el('import-btn').onclick=()=>el('import-file').click();el('import-file').onchange=e=>importFile(e.target.files[0]);
@@ -647,10 +670,10 @@ async function init() {
   try{
     const config=await request('/api/config');state.config=config;
     if(!globalThis.L)throw new Error('本地地图组件未载入。');
-    state.map=createMap(config,{mapChanged:snapshots.invalidate,point:setPoint,bounds:updateBounds,addVertex:drawing.addVertex,vertex:drawing.moveVertex,finishPolygon:drawing.finishPolygon,addManual:drawing.addManual,moveManual:drawing.moveManual,selectManual:drawing.selectManual});
+    state.map=createMap(config,{mapChanged:snapshots.invalidate,point:setPoint,bounds:updateBounds,addVertex:drawing.addVertex,vertex:drawing.moveVertex,finishPolygon:drawing.finishPolygon,addManual:drawing.addManual,moveManual:drawing.moveManual,selectManual:drawing.selectManual,via:navigation.add,moveVia:navigation.move,alternative:chooseRoute,layoutPoint:layoutPoints.set,insertVia,canInsertVia:()=>state.mode==='route'||drawing.manual()});
     switchMode('route');el('service-dot').className='ready';el('service-state').textContent='本机服务';
     const initial=new URLSearchParams(location.search).get('job');
-    if(initial)addJob({id:initial,status:'queued'},'导入的模型');
+    if(initial)queue.openInitial(initial);else queue.refresh();
     try{map().loadOverlay(await request('/api/map-overlay'));}catch(error){notify('道路叠加未载入。'+error.message);}
   }catch(error){el('service-dot').className='failed';el('service-state').textContent='服务异常';feedback('build-message',error.message,true);}
 }

@@ -150,7 +150,12 @@ class StudioServerTests(unittest.TestCase):
             "start": [22.5651, 114.1791], "end": [22.5657, 114.1799],
             "settings": {"road_width": 6, "road_spacing": 2, "guardrails": True, "vegetation": False},
         }
-        with (patch("trackbench.studio.server.load_project") as reopen,
+        # These spies compare object identity within one interpreter.
+        def inline(function, arguments, directory, progress):
+            return function(*arguments, directory, progress)
+
+        with (patch.object(self.server.studio.jobs.builder, "run", side_effect=inline),
+              patch("trackbench.studio.server.load_project") as reopen,
               patch("trackbench.backend.pipeline.export_products", wraps=export_products) as export,
               patch("trackbench.studio.server.write_preview", wraps=write_preview) as preview):
             ready = self.completed(self.api("POST", "/api/jobs", value, status=202))
@@ -169,8 +174,9 @@ class StudioServerTests(unittest.TestCase):
                                           for index, (lat, lon) in enumerate(way))).encode("utf-8")
         from_gps = self.completed(self.upload("测试.csv", gps))
         self.assertEqual(from_gps["profile_reference"], "absolute")
-        self.assertEqual(len({height for _, height in from_gps["profile"]}),1)
-        self.assertAlmostEqual(from_gps["profile"][0][1],123.,delta=.1)
+        self.assertGreater(len({height for _, height in from_gps["profile"]}),1)
+        self.assertAlmostEqual(from_gps["profile"][0][1],120.,delta=.1)
+        self.assertAlmostEqual(from_gps["profile"][-1][1],126.,delta=.1)
         project = next(file for file in from_gps["files"] if file["format"] == "project")
         original = self.root / "outputs" / from_gps["id"] / project["name"]
         original_bytes = original.read_bytes()
@@ -278,7 +284,7 @@ class StudioServerTests(unittest.TestCase):
         self.assertFalse(any(thread.is_alive() for thread in threads))
         self.assertFalse(errors)
         self.assertFalse(second_ran.is_set())
-        self.assertEqual(jobs.get(pending["id"])["status"], "error")
+        self.assertEqual(jobs.get(pending["id"])["status"], "cancelled")
         self.assertEqual(jobs.get(active["id"])["status"], "ready")
         self.assertEqual(jobs.output_file(active["id"], "obj").read_bytes(), payload[:2])
         self.assertFalse(directory.exists())

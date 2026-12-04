@@ -29,7 +29,13 @@ def components(shape):
 
 def physical_lines(sections):
     network = unary_union([road.line for road in sections])
-    return sorted((line.normalize() for line in components(line_merge(network))), key=lambda line: line.wkb)
+    result = []
+    for line in components(line_merge(network)):
+        # A loop joined to a side road starts and ends at the physical junction.
+        # GEOS normalization can rotate a ring's start to an unrelated vertex.
+        coords = tuple(line.coords)
+        result.append(LineString(min(coords, coords[::-1])))
+    return sorted(result, key=lambda line: line.wkb)
 
 
 def key(xz):

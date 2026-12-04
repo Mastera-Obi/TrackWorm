@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from tests.test_studio_projects import complete, studio_at, write_stub_game_executable
-from trackbench.backend.products import export_products
+from trackbench.studio.build_worker import BuildWorker
 from trackbench.studio.game_search import GameSearch
 from trackbench.studio.library import ProjectLibrary
 
@@ -110,13 +110,14 @@ class ProjectWorkspaceTests(unittest.TestCase):
 
     def test_two_queued_writes_with_one_token_publish_only_the_winner(self):
         entered, release = Event(), Event()
+        original_run = BuildWorker.run
 
-        def hold_first_export(*args, **kwargs):
+        def hold_first_export(worker, function, arguments, directory, progress):
             if not entered.is_set():
                 entered.set()
                 if not release.wait(8):
                     raise AssertionError("test write did not resume")
-            return export_products(*args, **kwargs)
+            return original_run(worker, function, arguments, directory, progress)
 
         with TemporaryDirectory() as folder, patch("urllib.request.OpenerDirector.open",
                                                    side_effect=AssertionError("network")):
@@ -125,7 +126,7 @@ class ProjectWorkspaceTests(unittest.TestCase):
                 stable = new_project(call)
                 api = "/api/projects/" + stable
                 token = call("GET", api + "/plants")["revision_token"]
-                with patch("trackbench.studio.project_api.export_products", side_effect=hold_first_export):
+                with patch.object(BuildWorker, "run", hold_first_export):
                     try:
                         winner = saved_plants(call, api, 30, token)
                         self.assertTrue(entered.wait(6))

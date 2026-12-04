@@ -53,7 +53,7 @@ class OfflinePipelineTests(unittest.TestCase):
 
     def test_both_directions_have_independent_layouts_and_reproduce_offline(self):
         report = self.backend.build("roundtrip", self.root / "build", start="A town", end="B town",
-                                    bounds=BOUNDS, track_id="tw_two_directions")
+                                    bounds=BOUNDS, track_id="tw_two_directions", settings=SceneSettings(road_profile="smooth"))
         outbound, returning = report["map"]["features"]
         self.assertEqual(outbound["properties"]["direction"], "outbound")
         self.assertGreater(returning["properties"]["length_m"], outbound["properties"]["length_m"])
