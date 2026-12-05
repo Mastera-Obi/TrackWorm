@@ -3,6 +3,7 @@ import struct
 import unittest
 import zlib
 from collections import Counter
+from copy import copy
 
 import numpy as np
 from shapely.geometry import LineString
@@ -59,6 +60,36 @@ def curved_guardrail():
 
 
 class MaterialTests(unittest.TestCase):
+    def test_dense_road_and_ground_keep_every_collision_face_in_ac_sized_nodes(self):
+        track = sample()
+        # Shared vertices allowed all 80,000 triangles into one old KN5 node.
+        cells = 200
+        z, x = np.indices((cells+1, cells+1))
+        surface = track.meshes[0]
+        surface.positions = np.column_stack((x.ravel(), (.02*x).ravel(), z.ravel())).tolist()
+        surface.normals = [(0,1,0)]*len(surface.positions)
+        surface.uvs = np.column_stack((x.ravel(), z.ravel())).tolist()
+        base = (z*(cells+1)+x)[:-1,:-1].ravel()
+        faces = np.stack((np.column_stack((base,base+cells+1,base+1)),
+                          np.column_stack((base+1,base+cells+1,base+cells+2))),axis=1).reshape(-1,3)
+        surface.triangles = faces.tolist()
+        ground = copy(surface)
+        ground.material = "terrain"
+        track.meshes.append(ground)
+        buf = io.BytesIO()
+        write_kn5(track, {}, buf)
+        nodes = MeshReader(buf.getvalue()).meshes
+        expected = np.asarray(surface.positions, dtype="<f4")[faces]
+        for prefix in ("1ROAD_", "1GRASS_"):
+            pieces = []
+            for name, (points, indices, flags, _) in nodes.items():
+                if name.startswith(prefix):
+                    self.assertLessEqual(indices.size, 65_535)
+                    self.assertLessEqual(len(points), 65_535)
+                    self.assertTrue(all(flags[:3]))
+                    pieces.append(points[indices,:3])
+            np.testing.assert_array_equal(np.concatenate(pieces), expected)
+
     def test_preview_uses_each_registered_preset_and_real_maps(self):
         catalog = material_catalog()
         self.assertEqual({p["id"] for p in catalog["road"]}, set(ROAD_MATERIALS))

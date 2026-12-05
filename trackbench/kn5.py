@@ -15,6 +15,9 @@ IDENTITY = (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)
 VERTEX = struct.Struct("<11f")
 TRIANGLE = struct.Struct("<3H")
 _MAX_VERTICES = 65535
+# Physical surfaces are also consumed by AC's collision loader. A densely
+# tessellated road can exceed its index budget well before the vertex limit.
+_PHYSICS_TRIANGLES_PER_NODE = 20_000
 
 
 def _string(value):
@@ -46,7 +49,7 @@ def _node_header(kind, name, child_count=0):
     return struct.pack("<I", kind) + _string(name) + struct.pack("<IB", child_count, 1)
 
 
-def _chunks(mesh, progress=None):
+def _chunks(mesh, progress=None, *, physics=False):
     """Partition on triangle boundaries, preserving shared vertices within each draw call."""
     count = len(mesh.positions)
     if len(mesh.uvs) != count or len(mesh.normals) != count:
@@ -62,7 +65,8 @@ def _chunks(mesh, progress=None):
     start = 0
     while start < total:
         update(progress,100*start/total,f"正在写入 KN5 三角面 {start:,}/{total:,}")
-        end = min(total,start+_MAX_VERTICES*2)
+        limit = min(total, start + _PHYSICS_TRIANGLES_PER_NODE) if physics else total
+        end = min(limit, start + _MAX_VERTICES*2)
         while True:
             checkpoint(progress)
             ids, first, inv = np.unique(faces[start:end].ravel(),return_index=True,return_inverse=True)
@@ -71,9 +75,9 @@ def _chunks(mesh, progress=None):
                 end = start + int(np.partition(first,_MAX_VERTICES)[_MAX_VERTICES])//3
                 ids,first,inv=np.unique(faces[start:end].ravel(),return_index=True,return_inverse=True)
                 break
-            if end == total:
+            if end == limit:
                 break
-            end = min(total,end+_MAX_VERTICES)
+            end = min(limit,end+_MAX_VERTICES)
         order = np.argsort(first)
         rank = np.empty(len(order),dtype='<u2')
         rank[order] = np.arange(len(order),dtype='<u2')
@@ -176,7 +180,7 @@ def write_kn5(track, markers, stream, *, geometry=True, progress=None):
         draws = [(mesh, MATERIALS[key][0], True)] if wall is None else [
             (mesh, "GUARDRAIL", True), (wall, "1WALL", False)]
         for draw, prefix, visible in draws:
-            for part, (ids, indices) in enumerate(_chunks(draw, step)):
+            for part, (ids, indices) in enumerate(_chunks(draw, step, physics=prefix[0].isdigit())):
                 name = f"{prefix}_{mesh_index:03}_{part:03}"
                 stream.write(_mesh_record(name, draw, ids, indices, used.index(key), step, visible=visible,track=track))
                 meshes += 1
