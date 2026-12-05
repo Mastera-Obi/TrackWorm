@@ -61,8 +61,18 @@ def main(argv=None):
     if args.classic:
         from trackbench.ui import run
         return run(route_path=args.route)
-    from trackbench.studio.desktop import run
-    return run(route_path=args.route, serve_only=args.studio_server)
+    try:
+        from trackbench.studio.desktop import run
+
+        return run(route_path=args.route, serve_only=args.studio_server)
+    except Exception:
+        if not args.studio_server:
+            raise
+        # Keep headless startup errors visible to terminals and CI.
+        import traceback
+
+        traceback.print_exc()
+        return 1
 
 
 if __name__ == "__main__":

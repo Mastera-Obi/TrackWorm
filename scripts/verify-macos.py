@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import signal
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -76,7 +77,12 @@ def verify_studio(executable, root):
                     base = match[0]
                     break
                 sleep(.1)
-            check(base, f"Packaged studio failed to start:\n{log.read_text()}")
+            if not base:
+                if process.poll() is None:
+                    trace = subprocess.run(["sample", str(process.pid), "1", "1", "-mayDie"],
+                                           capture_output=True, text=True, timeout=8)
+                    print(trace.stdout[:18000] or trace.stderr)
+                raise RuntimeError(f"Packaged studio failed to start (exit={process.poll()}):\n{log.read_text()}")
             check(b"TrackWorm" in request(base, "/"), "Studio UI missing")
             check(b"Leaflet" in request(base, "/assets/vendor/leaflet/leaflet.js"), "Leaflet missing")
             check(request(base, "/api/config")["tile_url"] == "", "Expected offline tile settings")
@@ -114,7 +120,7 @@ def verify_studio(executable, root):
             print(f"Offline round trip built in {result['elapsed_s']:.2f}s and produced KN5, TWPROJ, OBJ and FBX")
         finally:
             if process.poll() is None:
-                process.send_signal(2)
+                process.send_signal(signal.SIGINT)
                 try:
                     process.wait(timeout=12)
                 except subprocess.TimeoutExpired:
