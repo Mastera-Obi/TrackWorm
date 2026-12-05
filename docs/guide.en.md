@@ -21,6 +21,8 @@ Choose Simple mode for map editing. Map Editor, Build Results and Projects are t
 
 The built-in sample provides local map, road and elevation data. New online regions need reachable map and routing services. Local OSM road data and HGT elevation tiles offer an offline alternative. GPX, KML, GeoJSON and CSV routes can also be imported.
 
+Build city districts in separate projects by giving each a boundary. When you want to drive across adjacent districts in a single layout, build an area covering the roads that connect them.
+
 Width estimation prefers an OSM width tag or complete per-lane widths. For missing data the builder checks nearby segments on the same carriageway, then uses lane count, road class and context. The project records the source of the width. Long A/B routes can use an adjustable terrain corridor. Free roam retains the selected road network.
 
 The default driving outputs are an independent `.twproj` and an installable AC ZIP. The latter contains KN5 geometry, physical surfaces, spawn markers, a minimap and CM artwork. Optional OBJ and FBX outputs use metres. Reimporting an edited FBX requires Blender and the original project as a template. Respect the original licenses of locally sampled track assets.
@@ -29,7 +31,9 @@ The default driving outputs are an independent `.twproj` and an installable AC Z
 
 Projects normally live under `Documents/TrackWorm/Projects`. The library supports drafts, search, archives, editing, recovery from the recycle bin and permanent deletion. Keeping a `.twproj` lets you export again without refetching the original map.
 
-In Expert mode, edit a JSON recipe or use the supported code editor to submit a build. In the separate AI workbench, choose your provider or local Ollama, configure the connection, choose a project and select the file excerpts to include. The workbench shows proposed changes and waits for confirmation before executing them locally. A provider may charge for its own API. [Bundled tool instructions](../trackbench/studio/data/skills/trackworm/SKILL.md) · [System prompt](../trackbench/studio/data/skills/trackworm/system-prompt.md)
+In Expert mode, edit a JSON recipe or use the supported code editor to submit a build. In the separate AI workbench, choose your provider or local Ollama, configure the connection, choose a project and select the file excerpts to include. The workbench shows proposed changes and waits for confirmation before executing them locally. A provider may charge for its own API.
+
+For a local agent or script, run `TrackWorm.exe --studio-server` and use the printed loopback address. `POST /api/ai/plan` returns an ID, actions and changes. Present these to the user before submitting the approved ID to `POST /api/ai/apply`. [Bundled tool instructions](../trackbench/studio/data/skills/trackworm/SKILL.md) · [System prompt](../trackbench/studio/data/skills/trackworm/system-prompt.md)
 
 ## Run from source
 

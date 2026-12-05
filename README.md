@@ -1,63 +1,64 @@
-# TrackWorm
+# TrackWorm · 把真实道路做成神力科莎赛道 / Real roads in Assetto Corsa
 
-![TrackWorm · 把地图上的路开进游戏 / Build a drivable track from map data](docs/media/trackworm-terrain.webp)
+想在《神力科莎》里开一趟常走的山路，或者把附近一片街区做成自由漫游地图？在世界地图上选好路线或范围，TrackWorm 就能用当地的道路和高程数据在 Windows 上生成一版可编辑的赛道。先看走线、试跑，再手动修路宽、坡度和树木，也可以请 Agent 拟好改动。做城区时可以分片圈选，先把熟悉的一块跑起来，后续再做相邻区域。
 
-**从地图选一条路，把它开进《神力科莎》。** TrackWorm 是一款 Windows 赛道编辑器。你可以选择山路、圈出整片街区，或者单独提取地形。在本机预览三维模型，调整路面和植被，再安装到 Assetto Corsa，用 Content Manager 打开练习。
+Pick a road you know on the world map. TrackWorm uses the area’s roads and elevation to build a first draft for Assetto Corsa on Windows. Preview it, take a drive and refine the track. Edit widths, grades and vegetation by hand, or ask an agent to draft the changes for you to review. For a city, work district by district: draw an area, build its connected roads, then explore the branches in free roam.
 
-**Pick a road on a map and drive it in Assetto Corsa.** TrackWorm is a Windows track editor for point-to-point routes, free-roam road networks and standalone terrain. Preview the mesh locally, edit the surfaces and vegetation, then install the track and open it in Content Manager.
+[![Windows x64 beta.2 download](https://img.shields.io/badge/Windows_x64-v0.8.0--beta.2-0969DA)](https://github.com/panshangru-netizen/TrackWorm/releases/tag/v0.8.0-beta.2) [![PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/License-PolyForm_Noncommercial_1.0.0-2DA44E)](LICENSE)
 
-[Windows 安装包与便携版 · Downloads](https://github.com/panshangru-netizen/TrackWorm/releases/tag/v0.8.0-beta.2) · [中文使用指南](docs/guide.zh-CN.md) · [English guide](docs/guide.en.md) · [反馈与共建 · Issues](https://github.com/panshangru-netizen/TrackWorm/issues)
+[下载 / Downloads](https://github.com/panshangru-netizen/TrackWorm/releases/tag/v0.8.0-beta.2) · [中文指南](docs/guide.zh-CN.md) · [English guide](docs/guide.en.md) · [运行环境 / Requirements](docs/runtime.md) · [Agent Skill / 本地接口](trackbench/studio/data/skills/trackworm/SKILL.md)
+
+![TrackWorm 构建的山地道路与地形 / Mountain roads and terrain rendered from a TrackWorm build](docs/media/trackworm-terrain.webp)
+
+## 🛠️ 手工编辑，或请 Agent 拟一版 · Edit by hand or work with an agent
+
+**从界面开始。** 在「硬核模式 → AI 工作台」里选择工程、模型和要带入的文件。比如请它重新铺一版密度较低的路边植被，或先读工程配方，解释路宽和限坡设定。工作台会列出拟执行的操作、参数和文件差异。看过方案后，点击「确认应用到本机」。有构建任务时，可以跟踪进度、取消或打开结果。界面也能直接修改设置和 JSON 配方。
+
+**From the editor.** Open **Expert mode → AI workbench**, then choose a project, model and the files to include. Ask for a recipe review or a change to vegetation density. Review the proposed operations and file or setting changes before choosing **Confirm apply locally**. You can follow build progress, cancel a job or open its result. The editor also lets you change settings and save a JSON recipe directly.
+
+**从本地程序接入 / From a local tool.** 运行 `TrackWorm.exe --studio-server`，打开终端显示的本机地址。 / Start `TrackWorm.exe --studio-server` and use the loopback URL it prints.
+
+| 本地接口 / Endpoint | 用途和返回 / Purpose and response |
+| --- | --- |
+| `GET /api/projects?state=active` → `GET /api/ai/context?project_id={id}` | 选择工程，查看配方、可用文件、导出和最近构建。Choose a project and read its recipe, files, exports and most recent build. |
+| `POST /api/ai/plan` | 用 `instruction` 和 `project_id` 提交要求。返回 `id`、`message`、`actions` 和 `changes`，可展示给用户审核。Send an instruction and project ID. The response includes the plan ID, explanation, actions and changes for review. |
+| `POST /api/ai/apply` → `GET /api/jobs/{job.id}` | 用户确认后，提交 `{"id":"方案编号"}`。有任务时查询状态，再打开生成的工程。Once the user approves the plan, submit its ID and poll any returned job for the result. |
+
+[Agent 操作 Skill / Agent instructions](trackbench/studio/data/skills/trackworm/SKILL.md) · [系统提示词 / System prompt](trackbench/studio/data/skills/trackworm/system-prompt.md) · [接口实现 / API implementation](trackbench/studio/assistant_api.py)
 
 ## 第一次试跑 · Your first drive
 
-[运行库、离线安装与故障排查 / Runtime and troubleshooting](docs/runtime.md) · [读懂一次构建 / Inside a build](docs/inside-a-build.md)
-
 | 操作 | What to do |
 | --- | --- |
-| **1　安装。** Windows 10/11 x64 下载 Setup，或直接打开便携版。基础建图工具随程序提供。 | **Install.** Download Setup or launch the portable EXE on Windows 10/11 x64. The map builder and native exporter are included. |
-| **2　打样。** 选「简明模式 → A/B 路线 → 使用样例」，用「快速」生成梧桐山路线。内置样区支持离线试跑。 | **Try the sample.** Choose Simple mode → A/B route → Use sample and build at Quick quality. The included Wutong Mountain dataset works offline. |
-| **3　检查。** 旋转模型，检查弯道、路宽和高程纵剖面。需要时重铺植被或调整设置。 | **Inspect.** Orbit the model, check the bends, road width and elevation profile. Replant vegetation or change the recipe before driving. |
-| **4　开车。** 点击「安装到 AC」。程序识别 Steam 游戏库，也支持扫描本机磁盘或手动选目录。安装后在 CM 打开练习。 | **Drive.** Choose Install to AC. TrackWorm detects Steam libraries and can scan mounted drives or use a folder you select. Once installed, open the track in CM for practice. |
+| 下载 Windows x64 Setup，或在已有 WebView2、Edge 或 Chrome 的电脑上打开便携版。 | Download Setup, or open the portable EXE on a PC with WebView2, Edge or Chrome. |
+| 打开「简明模式 → A/B 路线 → 使用样例」，选「快速」开始。梧桐山离线样区随程序提供。 | Go to **Simple mode → A/B route → Use sample** and choose **Quick**. The Wutong Mountain area ships with the app and builds offline. |
+| 在三维预览查看道路和纵剖面。需要返程时选独立返程布局。构建完成后，可以另存一份再改。 | Orbit the preview and check the elevation profile. Add a separate return layout if you want one, and save another copy before experimenting. |
+| 点「安装到 AC」。程序会查找 Steam 游戏库，也可以扫描本机磁盘或手动选游戏目录。装好后在 Content Manager 选对应布局开练习。 | Choose **Install to AC**. TrackWorm can find Steam libraries, scan local drives or use a folder you select. Open the installed layout in Content Manager for practice. |
 
-## 可以做什么 · Choose what to build
+## 选一条路，或做一片街区 · Build a route or a district
 
-| 模式 / Mode | 生成结果 / Result |
-| --- | --- |
-| **A/B 自动导航 · A/B navigation** | 生成点到点路线，支持途经点及独立返程。Build a route between two locations, optionally adding stops and calculating a separate return layout. |
-| **自定义走线 · Guided route** | 在路口依次落点，沿可用路网连接，先预览再建模。Place ordered control points at the junctions you want to drive, then inspect the route before building. |
-| **全路网自由漫游 · Free roam** | 用多边形或矩形圈选区域。可再指定主线，旁边的可通行支路一起保留。Draw a boundary to build the road network inside it. An optional primary route leaves the surrounding branches available to drive. |
-| **纯地形 · Terrain only** | 只生成区域山体，导出模型后继续创作。Generate a terrain mesh without a driving route and export it for further 3D work. |
+- **A/B 路线 / Point to point.** 从起点开到终点，可以加途经点、算独立返程，或在路口逐点指定路线。Build between two endpoints, add stops or a separate return, or guide the route by marking junctions in order.
+- **区域路网 / Free roam.** 用矩形或多边形圈出一片街区，把选区内可通行的路做出来。可以标一条主路线，同时保留周边支路。Draw a rectangle or polygon to build eligible roads across the area. You can mark a main route and still drive the surrounding branches.
+- **纯地形 / Terrain.** 需要山体当场景底稿时，圈选范围后生成并导出地形网格。Draw an area to export a landscape mesh for further 3D work.
 
-## 工作原理 · How it works
+OpenStreetMap 提供道路和标签，高程栅格给出地形起伏，程序在本机生成路面、地形、护栏和植被。路宽优先使用地图记录，资料缺少时结合相邻路段、车道数和道路等级估算。可以导入 GPX 或 CSV 测点来修正纵剖面。成果可存为 `.twproj`，导出带 KN5、出生点、小地图和 CM 封面的 AC ZIP，也可导出 OBJ、FBX 继续编辑。
 
-1. **道路数据 / Road graph** — OpenStreetMap 提供道路几何、连接关系和可用标签。地点搜索、在线导航、本地 OSM 和 GPS 轨迹都可作为入口。TrackWorm turns OSM ways into connected road segments and accepts online routing, local map files and recorded routes.
-2. **高程与宽度 / Elevation and width** — 地形格网为沿线采样提供高度。优先使用地图标宽，再用相邻同路参考、车道数及路型估算。结果页可对照输入高程、生成路面和用户观测点。The editor samples a DEM along the route, prefers tagged carriageway widths and estimates missing widths from nearby evidence. Bridge and tunnel elevations are estimates; users can compare the profile with their own measurements.
-3. **在本机建模 / Local mesh generation** — 路面、路肩、标线、护栏、地形和植被转换成三维网格。独立长路线默认达到 10 km 后，只生成道路两侧各 150 m 的地形，可调范围和精度。The local builder creates the road and scenery meshes. A configurable corridor limits terrain coverage on long routes to keep the build manageable.
-4. **游戏输出 / Native export** — TrackWorm 直接写入 KN5、碰撞网格、出生点、游戏小地图与 CM 封面，打成可安装的 ZIP。The native exporter writes the model, physical surfaces, spawn markers, calibrated minimap and CM artwork into an installable track package.
+OpenStreetMap supplies the road graph and tags, and elevation tiles shape the terrain. The local builder creates the road, ground, guardrails and vegetation. It prefers recorded road widths and estimates gaps from nearby segments, lanes and road class. Import GPX or CSV measurements to refine the profile. Save the editable `.twproj`, package a game-ready ZIP with KN5, spawn points, minimaps and CM artwork, or export OBJ and FBX for further editing. [构建过程与源码入口 / Inside a build](docs/inside-a-build.md)
 
-## 编辑与复用 · Edit and build on it
+## 一个能复现的双向样例 · Reproduce a two-way build
 
-- **路面与植被 / Surfaces and vegetation.** 调整道路预设、坡度、路拱、排水沟、沥青材质、标线和护栏。按密度整片种植，也能删除挡住弯口的树。Tune road dimensions and slopes, compare materials, and control tree density and distribution. Select bundled imagery or compatible assets from your locally installed tracks. Source assets retain their own licenses.
-- **工程管理 / Project library.** 保存草稿、另存方案、搜索、归档、移入回收站和恢复。Keep drafts, branch an experiment into a separate project, archive completed tracks and restore deleted work from the recycle bin.
-- **模型交换 / Interchange.** `.twproj` 保存可继续编辑的工程；AC ZIP 用于安装，OBJ 和 FBX 用于后续三维制作。Save the editable project, export a game package, or continue in a 3D editor with OBJ or FBX.
-- **硬核模式与 AI / Expert and AI tools.** 编辑 JSON 配方，接入自己的 API 或本机模型，选择当前工程和文件，检查并确认变更后执行。Use repeatable recipes and a scoped local tool interface. The AI workbench shows proposed changes before applying them. [内置操作 Skill / Bundled agent skill](trackbench/studio/data/skills/trackworm/SKILL.md)
+离线源码样例 **Sample Hills** 用合成路网和高程实际生成了去程 **304.56 m**、返程 **612.11 m**，工程网格有 **40,123 个面**。输出包含分别带小地图的两套游戏布局，以及 FBX 和 OBJ。也可以从桌面内置的梧桐山样区试做一段真实道路。
 
-## 实际验证 · Tested in Assetto Corsa
+The offline **Sample Hills** fixture produced a **304.56 m** outbound route, a **612.11 m** return and a **40,123-face** mesh. It exported two game layouts with their own minimaps, plus FBX and OBJ. For a first build on real roads, try the Wutong Mountain area bundled with the editor. [复现命令和产物 / Commands and outputs](docs/inside-a-build.md)
 
-在一条 **10.42 km** 的 A/B 路线上，0.8.0-beta.2 修复了高密度网格导致的出生点下坠。使用同一辆 Abarth 500 S1 复测后，车辆在原维修位正常落地。三个独立接缝的 **92 次游戏内采样**均测到四轮载荷。另沿整条导出路线每 5 m 检查中心及左右轮迹，**6,258 个几何采样点**全部命中路面。
+![Sample Hills 去程的游戏封面和小地图 / Generated cover and minimap for the Sample Hills outbound layout](docs/media/sample-hills-cover.png)
 
-On a **10.42 km** A/B build, beta.2 fixed a loss of ground collision on dense meshes. An Abarth 500 S1 settled at the original pit spawn. Across three short seam-crossing drives, **all four wheels carried load in all 92 in-game samples**. A separate offline check found road surfaces at **6,258 positions** along the exported route. The release also passed 176 automated tests.
+## 🤝 带一段你熟悉的路来 · Bring a road you know
 
-## 一起开发 · Contribute
+知道哪个岔口该接上、哪段坡该再缓一点，欢迎发 Issue。带上位置、你走的路线和一张图，就能让其他人按同一段路复现。也欢迎用 Pull Request 改建模、编辑器、文档、翻译、测试或 Agent 的操作流程。
 
-熟悉某条路？请提一个 Issue，附上位置、选路模式、数据来源、预期和实际效果。改进几何算法、编辑器、测试、文档、翻译或 Agent 工作流程，也欢迎提交 Pull Request。附一份可复现的小工程或已获授权的样本，会让其他人更容易验证改动。
+Found a junction that should connect, or a hill that looks wrong? Open an issue with the location, route and a screenshot so someone else can build the same stretch. Pull requests for geometry, editor tools, docs, translations, tests and agent workflows are welcome. [提 Issue / Open an issue](https://github.com/panshangru-netizen/TrackWorm/issues/new) · [Pull Requests](https://github.com/panshangru-netizen/TrackWorm/pulls)
 
-Know a road that looks wrong? Open an issue with the location, route mode, data source, expected result and actual result. Pull requests for geometry, the editor, tests, documentation, translation and agent workflows are welcome. A small reproducible project or a sample you have permission to share makes changes much easier to test.
+原创代码和素材按 PolyForm Noncommercial 1.0.0 提供，可用于非商业项目，也可阅读和修改源码。第三方软件、地理数据与素材沿用各自许可。Original code and assets are available to read, modify and use for noncommercial work under PolyForm Noncommercial 1.0.0. Third-party components and data retain their own terms. [License](LICENSE) · [Notice](NOTICE) · [Scenery credits](trackbench/studio/data/SCENERY-CREDITS.md)
 
-**免费用于非商业项目，完整源码可读、可修改。** 原创部分采用 PolyForm Noncommercial 1.0.0。第三方软件、地理数据及素材沿用各自许可。
-
-**Free for noncommercial use, with complete source available to inspect and modify.** Original project code and assets are licensed under PolyForm Noncommercial 1.0.0. Third-party components and data retain their own terms. [License](LICENSE) · [Notice and attribution](NOTICE) · [Scenery credits](trackbench/studio/data/SCENERY-CREDITS.md)
-
-首页地形图由 TrackWorm 工程网格重新渲染。道路数据 © OpenStreetMap contributors。高程来自 Mapzen Terrain Tiles。
-
-The header is rendered from a TrackWorm terrain mesh. Roads © OpenStreetMap contributors; elevation derived from Mapzen Terrain Tiles. [OSM attribution](https://www.openstreetmap.org/copyright) · [Elevation sources](https://github.com/tilezen/joerd/blob/master/docs/data-sources.md)
+上方山地图片来自 TrackWorm 工程网格。道路数据 © OpenStreetMap contributors，高程来自 Mapzen Terrain Tiles。The terrain header was rendered from a TrackWorm mesh. Roads © OpenStreetMap contributors. Elevation derives from Mapzen Terrain Tiles. [OSM attribution](https://www.openstreetmap.org/copyright) · [Elevation sources](https://github.com/tilezen/joerd/blob/master/docs/data-sources.md)

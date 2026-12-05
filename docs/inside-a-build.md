@@ -27,8 +27,9 @@ flowchart TD
 
 ### 可以自己复现的检查 · Reproduce a local check
 
-完成源码环境安装后，在仓库根目录运行以下两行。样例在本机创建小型合成高程，使用随附 OSM 文件，分别生成去程和返程。输出的路线约为 **305 m 和 612 m**。打开 `demo-build/tw_sample_hills.zip` 可以看到两套布局的小地图、物理表面文件和出生点模型。  
-Run the commands from the repository root after installing the source dependencies. The included synthetic elevation and OSM fixture produce two layouts of about **305 m and 612 m**. Inspect the ZIP for separate minimaps, surface definitions and spawn marker models.
+完成源码环境安装后，在仓库根目录运行以下两行。样例在本机创建小型合成高程，使用随附 OSM 文件，分别生成去程和返程。去程 **304.56 m**、返程 **612.11 m**，工程网格有 **40,123 个面**。`demo-build` 下有 FBX 与 OBJ。打开 `tw_sample_hills.zip` 可以看到两套游戏布局以及各自的小地图、表面定义和出生点模型。
+
+Run the commands from the repository root after installing the source dependencies. The synthetic OSM and elevation fixture produced an outbound route of **304.56 m**, a return of **612.11 m** and a **40,123-face** mesh. Find the FBX and OBJ in `demo-build`, and inspect `tw_sample_hills.zip` for two game layouts with their own minimaps, surface definitions and spawn marker models.
 
 ```powershell
 .\.venv\Scripts\python.exe examples\offline_demo.py

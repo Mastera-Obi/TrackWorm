@@ -28,7 +28,8 @@ Get-FileHash .\TrackWorm-0.8.0-beta.2-Setup.exe -Algorithm SHA256
 | 回导编辑过的 FBX / Reimport edited FBX | 配方、原工程与模型转换工具。Template-aware mesh import. | Blender 和原始 `.twproj`。保留模型坐标、名称和单位。Supply Blender and the original project, preserving coordinates, names and units. |
 | 使用 AI 工作台 / Use the AI workbench | 本地工程操作、参数差异预览及确认流程。Local project tools with change review. | 云端服务使用自己的 API 凭据并按其规则计费；本地方式需自行运行所选模型服务。Bring your provider credentials or run a supported local model service. |
 
-**全新离线电脑。** 在联网电脑上下载微软 **Evergreen Standalone Installer x64**，把 `MicrosoftEdgeWebView2RuntimeInstallerX64.exe` 与 TrackWorm Setup 放在同一目录，再运行 Setup。安装包会验证旁置的微软程序。只携带 TrackWorm Setup 时，其内置 WebView2 引导程序需要联网下载完整运行库。已装兼容窗口引擎的机器可以直接使用。  
+**全新离线电脑。** 在联网电脑上下载微软 **Evergreen Standalone Installer x64**，把 `MicrosoftEdgeWebView2RuntimeInstallerX64.exe` 与 TrackWorm Setup 放在同一目录，再运行 Setup。安装包会验证旁置的微软程序。TrackWorm Setup 内置的 WebView2 引导程序可联网下载完整运行库。已装兼容窗口引擎的机器可以直接使用。
+
 **Fresh offline PC.** Copy the Microsoft x64 standalone installer beside TrackWorm Setup using the filename above. Setup validates the companion installer. Its built-in WebView2 bootstrapper needs Internet access when the full runtime is missing and no compatible host is available. [Microsoft WebView2](https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download-section) · [Setup logic](../windows/setup.iss)
 
 ### 常见情况 · Troubleshooting
@@ -39,7 +40,7 @@ Get-FileHash .\TrackWorm-0.8.0-beta.2-Setup.exe -Algorithm SHA256
 | Overpass 502 或没有路 / No roads or Overpass 502 | 先生成梧桐山样例验证本地建模，再缩小线上选区或换成本地 OSM。检查道路范围是否覆盖 A/B 与途经点。Build the local sample, then try a smaller region or a local OSM extract covering the endpoints and stops. |
 | 地形空缺或桥面高度可疑 / Missing terrain or doubtful bridge heights | 检查高程文件覆盖及来源记录。用实测 GPX/CSV 对照道路纵剖面，桥面和隧道尤其需要核对。Check coverage and source records, then compare the profile with measured points around bridges or tunnels. |
 | CM 找不到赛道 / CM cannot find the track | 先选含 `acs.exe` 与 `content/tracks` 的游戏根目录。安装完成后再打开同一布局练习。Select the game root, install the track and open the matching layout. |
-| 旧赛道出生点下坠 / Car falls through an older dense export | 用 beta.2 打开原 `.twproj`，重新导出并安装，确认游戏加载新文件。若仍复现，请附布局、出生点和工程的可分享部分。Re-export with beta.2, reinstall and verify which layout the game loaded. |
+| 查看布局对应的小地图 / Check the minimap for a layout | 打开 AC ZIP，找到布局文件夹里的 `map.png` 与 `data/map.ini`，再去 CM 选同名布局练习。双向路线的去程和返程各有一套图。Open the layout folder in the AC ZIP and look for `map.png` and `data/map.ini`, then choose that layout in CM. Outbound and return layouts have separate maps. |
 | 工程库位置与另一台电脑不同 / Projects live somewhere else | 新安装默认使用“文档/TrackWorm/Projects”。升级会识别已有工程库，也可用 `TRACKWORM_OUTPUT` 显式指定。New installs use Documents/TrackWorm/Projects. Upgrades can retain older libraries, and the environment variable overrides the location. |
 
 ### 从源码运行或构建 · Source and build dependencies

@@ -2,7 +2,7 @@
 
 在地图上搜索地点、点选 A/B 或框选一片区域，一键生成 Assetto Corsa 赛道、可编辑的道路和山体。可选择是否生成植被、路侧护栏、步道和地形。
 
-本版修复了高密度赛道进入游戏后车辆穿过路面的问题。旧赛道如有同样症状，可在「导入文件」中打开原来的 `.twproj`，重新导出并安装到 AC。原工程中保存的道路和高程可以直接复用。
+想继续做已经保存的赛道，可以在「导入文件」打开 `.twproj`。程序会复用工程内的道路和高程。调整好后可以再导出，并在 AC 打开新布局。
 
 ## Windows 程序与安装
 
@@ -33,7 +33,7 @@
 
 硬核模式的「AI 工作台」单独打开。选中工程，在「连接设置」选服务并填写自己的 API Key，然后点「保存并测试」。预设包含国内的 DeepSeek、通义千问、智谱，以及 OpenAI、Claude 和 Gemini。可切换本机 Ollama 或自定义兼容接口，在高级设置改地址、换模型或读取所选服务的模型列表。通义千问可填写百炼工作空间专属地址。默认本次打开期间使用密钥，勾选加密保存后可在当前 Windows 账户继续使用。各服务保留各自的设置。费用随服务商账户而定。[DeepSeek](https://api-docs.deepseek.com/) · [通义千问](https://www.alibabacloud.com/help/zh/model-studio/compatibility-of-openai-with-dashscope) · [智谱](https://docs.bigmodel.cn/cn/guide/start/quick-start) · [OpenAI](https://developers.openai.com/api/docs/models/gpt-5-mini) · [Claude](https://platform.claude.com/docs/en/api/messages/create) · [Gemini](https://ai.google.dev/gemini-api/docs/openai)
 
-模型收到当前配方、操作要求、本工程最近六条对话、手动勾选的文件摘录，以及本机返回的构建摘要。点文件名可在本机预览。请求修改后，工作台列出文件和参数的前后值；点「确认应用到本机」后执行，可在对话下方跟踪进度、取消构建、打开结果，再询问具体报错。Windows 工作文件位于「文档/TrackWorm/Projects/工程编号/workspace」。使用 `--studio-server` 可查看本次服务地址。源码和程序均包含[操作 Skill](../trackbench/studio/data/skills/trackworm/SKILL.md) 和[系统提示词](../trackbench/studio/data/skills/trackworm/system-prompt.md)。
+模型收到当前配方、操作要求、本工程最近六条对话、手动勾选的文件摘录，以及本机返回的构建摘要。点文件名可在本机预览。请求修改后，工作台列出文件和参数的前后值；点「确认应用到本机」后执行，可在对话下方跟踪进度、取消构建、打开结果，再询问具体报错。Windows 工作文件位于「文档/TrackWorm/Projects/工程编号/workspace」。使用 `--studio-server` 可查看本次服务地址。需要从另一个本机 Agent 接入时，在终端运行 `TrackWorm.exe --studio-server`，打开终端显示的本机地址。`POST /api/ai/plan` 返回方案编号、操作与差异，用户确认后再用 `POST /api/ai/apply` 应用。源码和程序均包含[操作 Skill](../trackbench/studio/data/skills/trackworm/SKILL.md) 和[系统提示词](../trackbench/studio/data/skills/trackworm/system-prompt.md)。
 
 深圳梧桐山随包内置 232 条 OSM 道路、同区高程格网和地形晕渲，可断网试跑。平移到其他地区会按视口请求在线底图。地名搜索先查本地数据，再调用 Photon。在线点到点驾驶路线可用 FOSSGIS 的 OSRM 汽车路由，支持独立返程，记录实际服务、吸附偏移和几何出处。框选路网读取带节点引用的 Overpass 数据；服务遇到超时或 502 会尝试覆盖该地区的独立服务器。之前成功读取的路网范围可服务其内的小选框。Mapzen Terrain Tiles 提供高程。新的联网区域需要相应服务可用，较大范围可导入本地 OSM 和高程。地图提供地形晕渲和 OSM 标准底图。
 
