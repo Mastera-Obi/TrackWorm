@@ -68,6 +68,7 @@ def verify_studio(executable, root):
            "TRACKWORM_TILE_URL": "off", "TRACKWORM_PHOTON": "off"}
     log = root / "studio.log"
     with log.open("w") as output, subprocess.Popen([executable, "--studio-server"], env=env,
+                                                   stdin=subprocess.DEVNULL,
                                                    stdout=output, stderr=subprocess.STDOUT) as process:
         try:
             deadline = monotonic() + 25
@@ -79,9 +80,12 @@ def verify_studio(executable, root):
                 sleep(.1)
             if not base:
                 if process.poll() is None:
-                    trace = subprocess.run(["sample", str(process.pid), "1", "1", "-mayDie"],
-                                           capture_output=True, text=True, timeout=8)
-                    print(trace.stdout[:18000] or trace.stderr)
+                    try:
+                        trace = subprocess.run(["sample", str(process.pid), "1", "1", "-mayDie"],
+                                               capture_output=True, text=True, timeout=8)
+                        print(trace.stdout[:18000] or trace.stderr)
+                    except subprocess.TimeoutExpired:
+                        print("The macOS process sampler did not return.")
                 raise RuntimeError(f"Packaged studio failed to start (exit={process.poll()}):\n{log.read_text()}")
             check(b"TrackWorm" in request(base, "/"), "Studio UI missing")
             check(b"Leaflet" in request(base, "/assets/vendor/leaflet/leaflet.js"), "Leaflet missing")
