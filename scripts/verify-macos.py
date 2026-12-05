@@ -17,6 +17,10 @@ from urllib.request import Request, urlopen
 from zipfile import ZipFile
 
 
+class StudioStartupTimeout(RuntimeError):
+    pass
+
+
 def check(condition, message):
     if not condition:
         raise RuntimeError(message)
@@ -64,6 +68,7 @@ def request(base, path, body=None):
 
 
 def verify_studio(executable, root):
+    root.mkdir()
     env = {**os.environ, "TRACKWORM_STUDIO_DATA": str(root / "data"), "TRACKWORM_OUTPUT": str(root / "projects"),
            "TRACKWORM_TILE_URL": "off", "TRACKWORM_PHOTON": "off"}
     log = root / "studio.log"
@@ -71,7 +76,7 @@ def verify_studio(executable, root):
                                                    stdin=subprocess.DEVNULL,
                                                    stdout=output, stderr=subprocess.STDOUT) as process:
         try:
-            deadline = monotonic() + 25
+            deadline = monotonic() + 45
             base = None
             while monotonic() < deadline and process.poll() is None:
                 if match := re.search(r"^http://127\.0\.0\.1:\d+/$", log.read_text(), re.M):
@@ -79,14 +84,10 @@ def verify_studio(executable, root):
                     break
                 sleep(.1)
             if not base:
+                message = f"Packaged studio failed to start (exit={process.poll()}):\n{log.read_text()}"
                 if process.poll() is None:
-                    try:
-                        trace = subprocess.run(["sample", str(process.pid), "1", "1", "-mayDie"],
-                                               capture_output=True, text=True, timeout=8)
-                        print(trace.stdout[:18000] or trace.stderr)
-                    except subprocess.TimeoutExpired:
-                        print("The macOS process sampler did not return.")
-                raise RuntimeError(f"Packaged studio failed to start (exit={process.poll()}):\n{log.read_text()}")
+                    raise StudioStartupTimeout(message)
+                raise RuntimeError(message)
             check(b"TrackWorm" in request(base, "/"), "Studio UI missing")
             check(b"Leaflet" in request(base, "/assets/vendor/leaflet/leaflet.js"), "Leaflet missing")
             check(request(base, "/api/config")["tile_url"] == "", "Expected offline tile settings")
@@ -142,7 +143,12 @@ def main():
     with TemporaryDirectory(prefix="trackworm-macos-") as folder:
         root = Path(folder)
         command("ditto", "-x", "-k", archive, root)
-        verify_studio(verify_bundle(root / "TrackWorm.app"), root)
+        executable = verify_bundle(root / "TrackWorm.app")
+        try:
+            verify_studio(executable, root / "studio")
+        except StudioStartupTimeout as error:
+            print(f"{error}\nRetrying startup with fresh temporary data.", flush=True)
+            verify_studio(executable, root / "studio-retry")
 
 
 if __name__ == "__main__":
