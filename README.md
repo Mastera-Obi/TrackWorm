@@ -10,6 +10,8 @@
 
 ## 第一次试跑 · Your first drive
 
+[运行库、离线安装与故障排查 / Runtime and troubleshooting](docs/runtime.md) · [读懂一次构建 / Inside a build](docs/inside-a-build.md)
+
 | 操作 | What to do |
 | --- | --- |
 | **1　安装。** Windows 10/11 x64 下载 Setup，或直接打开便携版。基础建图工具随程序提供。 | **Install.** Download Setup or launch the portable EXE on Windows 10/11 x64. The map builder and native exporter are included. |
