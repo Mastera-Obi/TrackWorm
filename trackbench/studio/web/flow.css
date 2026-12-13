@@ -1,0 +1,52 @@
+.project-line,.tune-head,.bias-labels,#task-tools,.included,.format-options label{display:flex;align-items:center;gap:10px}
+.project-line{padding:12px 18px 2px;justify-content:space-between}
+#switch-project{color:var(--tw-ink);min-width:0;display:flex;gap:6px;align-items:center}
+#switch-project strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px}
+#switch-project .icon{width:17px;flex:none;color:var(--tw-blue)}
+#start-another,.tune-head button{flex:none}
+#new-dialog{color:var(--tw-ink);background:var(--tw-paper);border:none;box-shadow:0 18px 86px #071d4133;width:min(92vw,410px);padding:26px;border-radius:21px}
+#new-dialog::backdrop{background:#12203949;backdrop-filter:blur(8px)}
+#new-dialog label{display:block;margin:25px 0 8px;font-size:13px}
+#new-name{box-sizing:border-box;background:var(--tw-shell);color:inherit;border:1px solid var(--tw-line);font-size:16px;border-radius:11px;padding:12px;width:100%}
+#new-dialog p{color:var(--tw-sub);font-size:13px;margin:9px 0}
+#new-dialog #new-error{color:#e75742}
+#new-dialog .header-controls{margin-top:23px;justify-content:flex-end}
+.flow-primary{padding:10px 18px;font-weight:600;border:none;border-radius:11px;background:var(--tw-blue);color:var(--on-accent);font-size:14px;cursor:pointer;white-space:nowrap}
+.flow-primary:hover{filter:brightness(1.08)}
+#projects-view,#results-view{padding:clamp(20px,4vw,60px) max(4vw,(100% - 1140px)/2);overflow-y:auto}
+#projects-view .result-header,#results-view .result-header{flex-wrap:wrap;gap:12px}
+#projects-view .result-header p,#task-tools{font-size:13px;color:var(--tw-sub)}
+#projects-view .page-title .title-icon{display:none}
+#task-tools{justify-content:space-between;flex-wrap:wrap;margin:0 0 18px}
+#library-state:only-child{background:var(--tw-paper)}
+#task-list{overflow-x:auto;scrollbar-width:thin}
+#result-status{padding:20px;border-radius:16px;background:var(--tw-paper)}
+#stop-now,#cancel-selected-job{color:#c53631;border:1px solid #c5363136;background:#ffece9}
+#stop-now:disabled,#cancel-selected-job:disabled{opacity:.7;cursor:wait}
+#output-pane h3{font-size:14px;margin:27px 0 6px}
+#output-pane h2{font-size:18px;margin-bottom:16px}
+.included,.format-options label{padding:14px;background:var(--tw-shell);border-radius:14px;font-size:14px;margin:9px 0}
+.included svg.icon{color:var(--tw-blue);width:22px;height:22px;flex:none}
+#output-pane small{display:block;color:var(--tw-sub);margin-top:5px;line-height:1.5;font-size:12px}
+.format-options label{cursor:pointer;background:transparent;border:1px solid var(--tw-line)}
+.format-options label:has(:checked){background:var(--tw-wash);border-color:var(--tw-blue)}
+.format-options input{height:17px;width:17px;accent-color:var(--tw-blue);flex:none}
+#advanced .number-grid,#corridor-fields.number-grid{display:grid;grid-template-columns:1fr;gap:6px}
+#advanced .dial-wrap,.dial-wrap{display:block;margin:8px 0}
+.tune-head{font-size:13px;color:var(--tw-ink);line-height:1.5;gap:6px}
+.tune-head output{margin-left:auto;color:var(--tw-blue);font-variant-numeric:tabular-nums;white-space:nowrap}
+.tune-head button{font-size:12px;color:var(--tw-sub)}
+.inspector .editor-pane .dial-wrap input[type=range]{padding:0;margin:0;cursor:pointer;border:none;background:transparent}
+.dial-wrap.not-used,.inspector .editor-pane .dial-wrap.not-used{display:none!important}
+#hill-shape{display:block;width:100%;height:76px;margin-top:8px;fill:none;stroke-linecap:round}
+#hill-ref{stroke:var(--tw-sub);stroke-dasharray:4 4;stroke-width:1.5}
+#hill-road{stroke:var(--tw-blue);stroke-width:3}
+#hill-car{fill:var(--tw-blue);stroke:var(--tw-paper);stroke-width:2}
+#terrain-grade-note,#road-profile-hint,.bias-labels{color:var(--tw-sub);font-size:12px;line-height:1.6;white-space:normal}
+#road-profile-hint{display:block;padding-top:5px}
+.bias-labels{justify-content:space-between}
+#terrain-grade-note{margin-top:7px}
+#slope-review{flex-wrap:wrap}
+@media(max-width:1100px){.masthead .brand{width:auto}.masthead .page-tab{padding-inline:10px}.masthead .import-btn{font-size:12px}.masthead{padding-inline:10px}.project-row{flex-wrap:wrap}.project-row-controls{flex-wrap:wrap}}
+@media(max-width:930px){.masthead .brand strong,.masthead .page-tab svg{display:none}.masthead .page-tab{font-size:12px;padding-inline:6px}.masthead .mast-actions{gap:4px}.masthead .import-btn{display:none}}
+@media(prefers-reduced-motion:no-preference){#hill-road{transition:d .26s ease}#hill-car{transition:cy .26s ease}#new-dialog[open]{animation:project-pop .22s ease-out}@keyframes project-pop{from{opacity:0;transform:translateY(9px) scale(.98)}}}

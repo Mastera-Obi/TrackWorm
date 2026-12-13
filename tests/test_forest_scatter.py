@@ -9,7 +9,7 @@ from shapely.ops import unary_union
 
 from trackbench.backend.products import load_project, write_project
 from trackbench.backend.scenery import (
-    AUTO_MESHES, MAX_FOREST_TREES, PHOTO_CROWN_BLOCK, SPECIES, ForestLayout, Parts, add_tree, at_density, forest_meshes,
+    AUTO_MESHES, MAX_FOREST_TREES, MAX_ROADSIDE_TREES, scatter_address, PHOTO_CROWN_BLOCK, SPECIES, ForestLayout, Parts, add_tree, at_density, forest_meshes,
 )
 from trackbench.backend.geography import Bounds
 from trackbench.backend.scene import SceneSettings, build_scene
@@ -44,13 +44,22 @@ class ForestTests(unittest.TestCase):
         counts = {}
         for mode in ("balanced", "roadside", "uniform"):
             sites = layout.sites(lambda x, z: .003 * x, mode)
-            self.assertEqual(len(sites), MAX_FOREST_TREES)
+            self.assertEqual(len(sites), MAX_ROADSIDE_TREES if mode == 'roadside' else MAX_FOREST_TREES)
             empty, sparse, dense, maximum = [at_density(sites, d) for d in (0, 15, 65, 100)]
             self.assertFalse(empty)
             self.assertEqual(sparse, dense[:len(sparse)])
             self.assertEqual(dense, maximum[:len(dense)])
             self.assertGreater(len(dense), 2500)
-            self.assertTrue(all(abs(p.z) - 4 >= 8 for p in maximum))
+            if mode == "roadside":
+                self.assertTrue(all(abs(p.z)-4 > max(2.5, .42 + SPECIES[p.species][3]*p.scale*1.08) for p in maximum))
+                self.assertTrue(all(scatter_address(p.id)==(mode,i) for i,p in enumerate(maximum)))
+                for side in (-1,1):
+                    trunks = sorted(p.x for p in dense if 0 < side*p.z-4 < 6 and SPECIES[p.species][2]>6)
+                    self.assertGreater(len(trunks), 3800)
+                    self.assertLess(max(b-a for a,b in zip(trunks,trunks[1:])), 7)
+                self.assertGreater(sum(abs(p.z)-4 < 8 for p in dense), len(dense)*.18)
+            else:
+                self.assertTrue(all(abs(p.z) - 4 >= 8 for p in maximum))
             self.assertEqual(len({(p.x, p.z) for p in maximum}), len(maximum))
             self.assertGreaterEqual(len({p.species for p in dense}), 7)
             counts[mode] = sum(abs(p.z) < 84 for p in dense) / len(dense)

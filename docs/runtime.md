@@ -1,19 +1,19 @@
 # 运行环境与故障排查 · Runtime and troubleshooting
 
-[首页 / Home](../README.md) · [下载 0.8.0-beta.2 / Download](https://github.com/Poon-KK/TrackWorm/releases/tag/v0.8.0-beta.2) · [中文操作指南](guide.zh-CN.md) · [English user guide](guide.en.md)
+[首页 / Home](../README.md) · [下载 0.14.0-beta.1 / Download](https://github.com/Poon-KK/TrackWorm/releases/tag/v0.14.0-beta.1) · [中文操作指南](guide.zh-CN.md) · [English user guide](guide.en.md)
 
 ### 我该下载哪个文件？ · Which file should I download?
 
 | 文件 / File | 怎么用 / When to choose it |
 | --- | --- |
-| **TrackWorm-0.8.0-beta.2-Setup.exe** | Windows 10/11 x64 普通用户首选。安装在当前用户的应用目录，建立开始菜单入口，并检查窗口运行环境。Per-user installation with shortcuts and a desktop runtime check. |
-| **TrackWorm-0.8.0-beta.2.exe** | 同样的编辑器，双击启动。电脑已有 WebView2、Edge 或 Chrome 时适用。Portable editor for a PC with a supported window host already installed. |
-| **TrackWorm-0.8.0-beta.2-Source.zip** | 与发布版匹配的源码，含样例、测试、打包脚本及捆绑的第三方源码。Matching source for the released binaries, with examples, tests, packaging scripts and vendored sources. |
+| **TrackWorm-0.14.0-beta.1-Setup.exe** | Windows 10/11 x64 普通用户首选。安装在当前用户的应用目录，建立开始菜单入口，并检查窗口运行环境。Per-user installation with shortcuts and a desktop runtime check. |
+| **TrackWorm-0.14.0-beta.1.exe** | 同样的编辑器，双击启动。电脑已有 WebView2、Edge 或 Chrome 时适用。Portable editor for a PC with a supported window host already installed. |
+| **TrackWorm-0.14.0-beta.1-Source.zip** | 与发布版匹配的源码，含样例、测试、打包脚本及捆绑的第三方源码。Matching source for the released binaries, with examples, tests, packaging scripts and vendored sources. |
 
 Release 页面列有三个附件的 SHA-256。打开 PowerShell，将下面的文件名换成下载的实际文件名，即可核验。The release notes list a checksum for each asset. Compare it with the result of this command.
 
 ```powershell
-Get-FileHash .\TrackWorm-0.8.0-beta.2-Setup.exe -Algorithm SHA256
+Get-FileHash .\TrackWorm-0.14.0-beta.1-Setup.exe -Algorithm SHA256
 ```
 
 ### 运行库按功能划分 · Requirements by task
@@ -45,5 +45,5 @@ Get-FileHash .\TrackWorm-0.8.0-beta.2-Setup.exe -Algorithm SHA256
 
 ### 从源码运行或构建 · Source and build dependencies
 
-Windows 打包脚本以 Python 3.12 x64 为基准。运行源码按 `requirements-core.txt` 安装 Shapely 与 Pillow 及其依赖；打包按 `requirements-build.txt` 安装固定版本的 NumPy、PyInstaller 和 hooks。桌面宿主构建使用 Windows .NET Framework 编译器及经校验的 WebView2 SDK。构建 Setup 时额外提供 Inno Setup 编译器。  
+Windows 打包脚本以 Python 3.12 x64 为基准。运行源码按 `requirements-core.txt` 安装 Shapely 与 Pillow 及其依赖；打包按 `requirements-build.txt` 安装固定版本的 NumPy、PyInstaller 和 hooks。桌面宿主构建使用 Windows .NET Framework 编译器及经校验的 WebView2 SDK。构建 Setup 时额外提供 Inno Setup 编译器。
 The release build uses Python 3.12 x64. Core and packaging requirements are pinned separately. Building the native window host uses the Windows .NET Framework compiler and the verified WebView2 SDK. Building the installer also requires Inno Setup. The Windows binaries already contain the application runtime. [Core requirements](../requirements-core.txt) · [Packaging requirements](../requirements-build.txt) · [Build script](../scripts/build-windows.ps1) · [Source quick start](guide.en.md#run-from-source)

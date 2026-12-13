@@ -262,13 +262,13 @@ export function constructionDisplay() {
     if(phase<0)phase=progress>=85?3:progress>=35?2:progress>=12?1:0;
     const isWait=/等待|网络|重试|下载|请求|读取在线|在线数据/.test(stage);
     motion=!next.sendingCancel&&next.status==='running';
-    el('construction-mode').textContent=next.request?.mode==='area'?(next.request.route_mode==='manual'?'全路网 · 指定走线':'全路网 · 自由漫游'):modes[next.request?.mode] || '工程构建';
+    el('construction-mode').textContent=next.request?.mode==='area'?(next.request.route_mode==='manual'?'全路网 · 指定走线':'全路网 · 自由漫游'):modes[next.request?.mode] || '生成项目';
     el('construction-name').textContent=next.name;el('construction-stage').textContent=stage;
     el('construction-percent').textContent=Number.isFinite(next.progress)?Math.round(progress)+'%':'—';
-    el('construction-state').textContent=next.status==='queued'?'已排队':/cancel/.test(next.status)?'正在取消':isWait?'正在等待数据':'正在构建';
+    el('construction-state').textContent=next.status==='queued'?'已排队':/cancel/.test(next.status)?'正在取消':isWait?'正在等待数据':'正在生成';
     const elevation=model.surface?' · 高程 '+Math.round(model.surface.min)+'–'+Math.round(model.surface.max)+' m':'';
-    el('construction-source').textContent=(model.empty?'等待工程几何数据':model.paths.length?(model.request?.mode==='area'?'选区路网与走线 · ':model.request?.route_mode==='manual'?'自定义道路走线 · ':'导航路线 · ')+(model.sourceName || 'OpenStreetMap'):model.request.mode==='area'&&model.roads.length?'选区内道路 · '+(model.sourceName || 'OpenStreetMap'):model.surface?'本次构建的高程采样':model.relief?'真实样区高程 · Mapzen Terrain Tiles':'选定范围 · WGS 84')+elevation;
-    el('construction-context').textContent=model.empty?'读取成功后显示工程预览。':model.paths.length?(model.request?.mode==='area'?'选区内道路和分支均保留，亮线表示指定驾驶路线。':model.flatArea?'显示本次构建的道路与地形覆盖范围。':'沿实际道路显示待建范围，正在读取地形数据。'):model.request.mode==='route'||model.request.mode==='roundtrip'?'当前显示所选端点，等待道路数据。':model.roads.length?'显示实际选区边界和区域道路，可自由选择行驶方向。':'当前显示选区边界。完成后可查看实际三维模型。';
+    el('construction-source').textContent=(model.empty?'等待工程几何数据':model.paths.length?(model.request?.mode==='area'?'选区路网与走线 · ':model.request?.route_mode==='manual'?'自定义道路走线 · ':'导航路线 · ')+(model.sourceName || 'OpenStreetMap'):model.request.mode==='area'&&model.roads.length?'选区内道路 · '+(model.sourceName || 'OpenStreetMap'):model.surface?'本次生成的高程采样':model.relief?'真实样区高程 · Mapzen Terrain Tiles':'选定范围 · WGS 84')+elevation;
+    el('construction-context').textContent=model.empty?'读取成功后显示工程预览。':model.paths.length?(model.request?.mode==='area'?'选区内道路和分支均保留，亮线表示指定驾驶路线。':model.flatArea?'显示本次生成的道路与地形覆盖范围。':'沿实际道路显示待建范围，正在读取地形数据。'):model.request.mode==='route'||model.request.mode==='roundtrip'?'当前显示所选端点，等待道路数据。':model.roads.length?'显示实际选区边界和区域道路，可自由选择行驶方向。':'当前显示选区边界。完成后可查看实际三维模型。';
     chips.forEach((item,i)=>{item.className=i===phase?'current':i<phase?'done':'';});
     const badges=el('construction-facilities'),flags=next.request?.settings || {},names=[];
     if(flags.vegetation)names.push('植被');if(flags.guardrails)names.push('护栏');

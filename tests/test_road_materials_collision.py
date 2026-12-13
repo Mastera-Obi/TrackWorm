@@ -60,6 +60,17 @@ def curved_guardrail():
 
 
 class MaterialTests(unittest.TestCase):
+    def test_kn5_road_winding_after_float32_quantization(self):
+        from trackbench.kn5 import _road_faces_at_file_precision
+        # At X=32768, a 1 mm strip vanishes. A second very thin face
+        # between stations 0 and 2 reverses as its midpoint rounds out.
+        points = np.array([[32768.,0,0],[32768.,0,1],[32768.001,0,0],
+                           [32768.002,0,1],[32768.0045,0,2],[32769.,0,0]])
+        faces = np.array([[0,1,2],[0,3,4],[0,1,5]],dtype="<u2")
+        fixed = _road_faces_at_file_precision(points, faces)
+        np.testing.assert_array_equal(fixed, [[0,4,3],[0,1,5]])
+        np.testing.assert_array_equal(faces[1], [0,3,4])
+
     def test_dense_road_and_ground_keep_every_collision_face_in_ac_sized_nodes(self):
         track = sample()
         # Shared vertices allowed all 80,000 triangles into one old KN5 node.
@@ -106,7 +117,7 @@ class MaterialTests(unittest.TestCase):
         for key in ROAD_MATERIALS.values():
             side,color = surface_pixels(key)
             self.assertEqual(surface_dds(key)[128:128+len(color)],color)
-            self.assertEqual(side,512)
+            self.assertEqual(side,1024)
             size,normal = surface_pixels(key,"normal")
             normals = np.frombuffer(normal,dtype=np.uint8).reshape(size,size,4)
             # Top DDS level viewed as BGRA; the blue tangent-space axis points outwards.

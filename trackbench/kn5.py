@@ -49,6 +49,23 @@ def _node_header(kind, name, child_count=0):
     return struct.pack("<I", kind) + _string(name) + struct.pack("<IB", child_count, 1)
 
 
+def _road_faces_at_file_precision(points, faces):
+    """AC uses float32 coordinates. Inspect those exact XZ footprints in float64."""
+    a, b, c = np.asarray(points, dtype='<f4').astype(np.float64)[faces].transpose(1, 0, 2)
+    ab, ac = b - a, c - a
+    up = ab[:, 2] * ac[:, 0] - ab[:, 0] * ac[:, 2]
+    if not np.isfinite(up).all():
+        raise ValueError("Invalid KN5 road coordinate")
+    if np.all(up > 0):
+        return faces
+    # A drivable sheet has no vertical walls. Keep its nonzero footprints,
+    # including strips whose winding flipped when quantized far from origin.
+    fixed = faces[up != 0]
+    reversed_rows = up[up != 0] < 0
+    fixed[reversed_rows] = fixed[reversed_rows][:, [0, 2, 1]]
+    return fixed
+
+
 def _chunks(mesh, progress=None, *, physics=False):
     """Partition on triangle boundaries, preserving shared vertices within each draw call."""
     count = len(mesh.positions)
@@ -62,6 +79,9 @@ def _chunks(mesh, progress=None, *, physics=False):
         raise ValueError(f"{mesh.name}: expected integer triangles")
     if faces.min() < 0 or faces.max() >= count:
         raise ValueError(f"{mesh.name}: vertex index out of bounds")
+    road = physics and is_road(mesh.material)
+    coordinates = np.asarray(mesh.positions) if road else None
+    emitted = False
     start = 0
     while start < total:
         update(progress,100*start/total,f"正在写入 KN5 三角面 {start:,}/{total:,}")
@@ -81,8 +101,16 @@ def _chunks(mesh, progress=None, *, physics=False):
         order = np.argsort(first)
         rank = np.empty(len(order),dtype='<u2')
         rank[order] = np.arange(len(order),dtype='<u2')
-        yield ids[order], rank[inv].tobytes()
+        vertices = ids[order]
+        local = rank[inv].reshape(-1, 3)
+        if road:
+            local = _road_faces_at_file_precision(coordinates[vertices], local)
+        if len(local):
+            emitted = True
+            yield vertices, local.tobytes()
         start = end
+    if road and not emitted:
+        raise ValueError(f"{mesh.name}: no road surface remains at KN5 precision")
 
 
 def _road_tangents(positions, uvs, normals, indices):
@@ -173,7 +201,7 @@ def write_kn5(track, markers, stream, *, geometry=True, progress=None):
         step = section(progress, 100 * done / total, 100 * (done + count) / total)
         key = mesh.material
         wall = None
-        if key == "rail":
+        if key == "rail" and not mesh.name.startswith("TW_BRIDGE_"):
             if pavement is None:
                 pavement = PavementIndex(m for m in scene_meshes if is_road(m.material))
             wall = guardrail_wall(mesh, step, pavement=pavement)

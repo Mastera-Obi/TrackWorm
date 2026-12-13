@@ -15,7 +15,7 @@ from .materials import GROUND_MATERIALS, MATERIALS, ROAD_MATERIALS, SURFACE_PHOT
 
 
 _PHOTOS=Path(__file__).resolve().parent/"studio"/"web"/"surfaces"
-_PHOTO_MAPS={"leaf_cards":"foliage", "bark":"bark", **{key:source["basename"] for key,source in SURFACE_PHOTOS.items()}}
+_PHOTO_MAPS={"stone":"rock","leaf_cards":"foliage", "bark":"bark", **{key:source["basename"] for key,source in SURFACE_PHOTOS.items()}}
 
 
 @lru_cache(maxsize=20)
@@ -47,7 +47,11 @@ def _other_map(key):
             right = field[a,(b+1)%8]*(1.-u) + field[(a+1)%8,(b+1)%8]*u
             m = left*(1.-v) + right*v
             shade = rng.uniform(-grain,grain)
-            if key == "terrain":
+            if key in ("paint", "paint_yellow"):
+                shade -= 26*max(0., m+.3) + (rng.uniform(25,80) if rng.random()<.09 else 0)
+            elif key == "rail":
+                shade += 22*m
+            elif key == "terrain":
                 shade += 13*m + 5*math.sin(2*math.pi*(x+y*2)/8+m)
             elif key == "ground_earth":
                 shade += 19*m - 5*abs(math.sin(2*math.pi*(x-y)/32+m))
@@ -58,11 +62,33 @@ def _other_map(key):
     return pixels
 
 
+@lru_cache(maxsize=2)
+def _forest_albedo(key):
+    # Shade the understorey of each atlas cell separately, preserving opacity
+    # and the source pixels used to test coverage through all mip levels.
+    if key == "terrain":
+        grass = _photo("grass","RGB").astype(np.float32)
+        return _rgb8((grass - [90,105,56])*1.24 + [74,89,58])
+    rgba = _photo("foliage","RGBA").copy()
+    half = rgba.shape[0]//2
+    exposure = np.linspace(1.04,.55,half,dtype=np.float32)[:,None,None]
+    for n, tint in enumerate(((.74,.83,.97),(.87,.84,1.01),(.71,.79,.94),(.85,.88,.96))):
+        i,j = divmod(n,2)
+        cell = rgba[i*half:(i+1)*half,j*half:(j+1)*half,:3]
+        rgb = cell.astype(np.float32)
+        luma = rgb[:,:,1:2]
+        # Retain the photographic shadows and remove the yellow backlight cast.
+        cell[:] = _rgb8((rgb*.84 + luma*.16)*exposure*np.asarray(tint,dtype=np.float32))
+    return rgba
+
+
 def _rgb_map(key, channel):
     if key in _PHOTO_MAPS:
         name = _PHOTO_MAPS[key]
         if channel == "diffuse":
-            return _photo(name, "RGBA" if key=="leaf_cards" else "RGB")
+            if key in ("terrain","leaf_cards"):
+                return _forest_albedo(key)
+            return _photo(name, "RGB")
         if key=="leaf_cards" and channel in ("opacity","transparency"):
             alpha=_photo(name,"RGBA")[:,:,3]
             return np.repeat((alpha if channel=="opacity" else 255-alpha)[:,:,None],3,axis=2)

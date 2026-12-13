@@ -27,9 +27,41 @@ class WidthTests(unittest.TestCase):
         self.assertEqual((explicit.source, explicit.metres), ("manual", 4.5))
         self.assertEqual(resolve_width({"highway": "footway"}, auto, minimum=7).metres, 1.5)
 
+    def test_mountain_playable_width_preserves_measurements(self):
+        tags = {"highway":"residential","oneway":"yes"}
+        opts = SceneSettings(road_environment="mountain")
+        self.assertEqual(resolve_width(tags, opts).metres,6.5)
+        self.assertEqual(resolve_width({"highway":"tertiary","oneway":"yes"},opts).metres,7.)
+        self.assertEqual(resolve_width({"highway":"tertiary","lanes":"3"},opts).metres,11.9)
+        from trackbench.backend.road_markings import _stripe_plan
+        main=resolve_width({"highway":"residential"},opts)
+        self.assertEqual(main.paved_margin,.7)
+        lines=_stripe_plan({"highway":"residential"},main.metres,main.lanes,main.paved_margin)
+        self.assertEqual([line[0] for line in lines],[-3.5,3.5,0.])
+        self.assertEqual(resolve_width({**tags,"width":"5.7"},opts).paved_margin,0.)
+        self.assertEqual(resolve_width({**tags,"lanes":"1"}, opts).metres,6.5)
+        self.assertEqual(resolve_width({**tags,"width":"5.7"}, opts).metres,5.7)
+        self.assertEqual(resolve_width({**tags,"width":"5.7"}, opts,9).metres,9)
+        self.assertEqual(resolve_width(tags,opts,0).metres,6.5)
+        self.assertEqual(resolve_width(tags, SceneSettings(road_width=5,road_environment="mountain"),9).metres,5)
+
+    def test_relative_mountain_width(self):
+        from trackbench.studio.server import _scene_settings
+        main = {"highway": "tertiary", "lanes": "2"}
+        for delta in (-1,0,1):
+            cfg = _scene_settings({"mountain_bias":delta, "road_environment":"mountain"}, "route")
+            self.assertEqual(resolve_width(main, cfg).metres, 8.4+delta)
+            self.assertEqual(resolve_width({"highway":"residential","oneway":"yes"},cfg).metres,6.5+delta)
+            self.assertEqual(resolve_width({**main,"width":"6.8"},cfg).metres,6.8)
+            self.assertEqual(resolve_width({**main,"est_width":"7.1"},cfg).metres,7.1)
+            self.assertEqual(resolve_width(main,cfg,10).metres,10)
+        for invalid in (True, 2, -3, .5):
+            with self.assertRaises(ValueError):
+                SceneSettings(mountain_bias=invalid)
+
     def test_estimates_and_overrides(self):
         tags = {"highway": "residential", "lanes": "2"}
-        for mode, expected in (("auto", 8.5), ("urban", 8.5), ("rural", 7.0), ("mountain", 6.45)):
+        for mode, expected in (("auto", 8.5), ("urban", 8.5), ("rural", 7.0), ("mountain", 8.4)):
             result = resolve_width(tags, SceneSettings(road_environment=mode))
             self.assertEqual((result.source, result.lanes, result.metres), ("lanes", 2, expected))
         estimated = resolve_width({**tags, "width": "5;8", "est_width": "7.5"}, SceneSettings())
@@ -133,7 +165,7 @@ class WidthTests(unittest.TestCase):
             self.assertEqual(resolve_width(tags,auto).metres,12.25)
         self.assertEqual(resolve_width({**motorway,"maxspeed":"60"},auto).metres,11.5)
         self.assertEqual(resolve_width({**main,"width":"12.3"},auto).metres,12.3)
-        self.assertEqual(resolve_width(main,SceneSettings(road_environment="mountain")).metres,12.45)
+        self.assertEqual(resolve_width(main,SceneSettings(road_environment="mountain")).metres,15.4)
         self.assertEqual(resolve_width({"highway":"secondary","lanes":"2"},auto).metres,7.)
 
     def test_neighbouring_tagged_lane_counts_require_unambiguous_continuity(self):

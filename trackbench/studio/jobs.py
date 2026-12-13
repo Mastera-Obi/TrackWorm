@@ -179,6 +179,15 @@ class Jobs:
             for other in older[:-2]:
                 other.geometry = {}
 
+    def dismiss(self, identifier):
+        """Drop a session record. Never touch the project index or its files."""
+        with self._changed:
+            job = self._get(identifier)
+            if job.status not in {"ready", "error", "cancelled"}:
+                raise RequestError(409, "请先停止任务，等它结束后再移除记录。")
+            del self._jobs[identifier]
+            return {"removed": identifier}
+
     def cancel(self, identifier):
         with self._changed:
             job = self._get(identifier)
@@ -194,6 +203,7 @@ class Jobs:
                 job.finished = monotonic()
             else:
                 job.status, job.stage = "cancelling", "正在取消"
+                self.builder.interrupt()
             return job.snapshot()
 
     def output_file(self, identifier, format_name):
@@ -255,7 +265,7 @@ class Jobs:
             try:
                 with self._changed:
                     progress.check()
-                    job.committing, job.progress, job.stage = True, 99, "正在提交完整工程"
+                    job.committing, job.progress, job.stage = True, 99, "正在保存项目，保存完成前请勿退出"
                 _rename_output(directory, job.directory)
                 try:
                     if job.project_id:
@@ -316,6 +326,7 @@ class Jobs:
             self._closed = True
             if self._active and self._active.interrupt_on_close and not self._active.committing:
                 self._active.stop.set()
+                self.builder.interrupt()
                 self._active.status, self._active.stage = "cancelling", "正在取消"
             for job in self._queue:
                 job.stop.set()

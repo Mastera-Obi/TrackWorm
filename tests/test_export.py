@@ -109,8 +109,8 @@ class ExportTests(unittest.TestCase):
                                                                    ("txNormal",1,"road_nm.dds")]))
         dds = model.textures["road.dds"]
         self.assertEqual(dds[:4], b"DDS ")
-        self.assertEqual(struct.unpack_from("<II", dds, 12), (512,512))
-        self.assertEqual(len(dds), 128 + 4*sum(4**i for i in range(10)))
+        self.assertEqual(struct.unpack_from("<II", dds, 12), (1024,1024))
+        self.assertEqual(len(dds), 128 + 4*sum(4**i for i in range(11)))
         self.assertEqual(len(model.textures["road_nm.dds"]), len(dds))
         self.assertEqual(sum(len(m[1])//3 for m in model.meshes.values()), 1)
         self.assertIn("AC_PIT_0", model.dummies)
@@ -136,11 +136,19 @@ class ExportTests(unittest.TestCase):
             self.assertEqual(export_obj(sample(), obj)["triangles"], 1)
             self.assertIn("f 1/1/1 3/3/3 2/2/2", obj.read_text())
 
+    def test_reject_road_with_no_drivable_footprint(self):
+        track = sample()
+        mesh = track.meshes[0]
+        mesh.positions = [(i, 0, i) for i in range(len(mesh.positions))]
+        with self.assertRaisesRegex(ValueError, "no road surface"):
+            write_kn5(track, {}, io.BytesIO())
+
     def test_large_mesh_round_trip(self):
         track = sample()
         mesh = track.meshes[0]
         count = 65538
-        mesh.positions = [(i,0,i%3) for i in range(count)]
+        # Non-collinear groups of three exercise index partitioning on valid pavement.
+        mesh.positions = [(i,0,int(i%3 == 1)) for i in range(count)]
         mesh.normals = [(0,1,0)]*count
         mesh.uvs = [(0,0)]*count
         mesh.triangles = [(i,i+1,i+2) for i in range(0,count,3)]

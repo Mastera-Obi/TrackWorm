@@ -101,6 +101,15 @@ def read(handler, path, query):
     library = studio.jobs.library
     if path == "/api/ac":
         handler._json(200, studio.ac.status())
+    elif path == "/api/ac/tree-catalog":
+        from ..ac_forest import tree_catalog
+        from ..backend.scene import SceneSettings
+        fields=parse_qs(query,max_num_fields=2)
+        params=SceneSettings(asset_track=fields.get("track",[""])[0],tree_filter=fields.get("level",["balanced"])[0])
+        root=studio.ac.root()
+        if not root or not params.asset_track or params.asset_track in ("auto","bundled"):
+            raise ValueError("请先连接 AC 并指定素材赛道。")
+        handler._json(200,tree_catalog(root,params.asset_track,params.tree_filter))
     elif path == "/api/ac/asset-tracks":
         root = studio.ac.root()
         tracks = root / "content/tracks" if root else None
@@ -161,7 +170,7 @@ def write(handler, path):
         body = _fields(handler._json_body(), ("root",), ("root",))
         handler._json(200, studio.ac.config(body["root"]))
     elif path == "/api/projects/drafts":
-        body = _fields(handler._json_body(), ("id", "name", "request"), ("name", "request"))
+        body = _fields(handler._json_body(1024*1024), ("id", "name", "request"), ("name", "request"))
         handler._json(200, library.draft(body["name"], body["request"], body.get("id")))
     elif match := _PROJECT.fullmatch(path):
         ident, action = match.groups()

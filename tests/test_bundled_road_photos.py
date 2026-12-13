@@ -39,7 +39,7 @@ def package_photo(preset, directory):
     for slot,channel,suffix in (("txDiffuse","diffuse",""),("txNormal","normal","-normal")):
         dds=groups[slot]
         assert dds==surface_dds(key,channel)
-        assert dds[:4]==b"DDS " and struct.unpack_from("<I",dds,28)==(10,)
+        assert dds[:4]==b"DDS " and struct.unpack_from("<I",dds,28)==(11,)
         extracted=np.asarray(Image.open(BytesIO(dds)).convert("RGB"))
         with Image.open(grid/(source["basename"]+suffix+".webp")) as img:
             provided=np.array(img.convert("RGB"))
@@ -53,7 +53,7 @@ def package_photo(preset, directory):
     return {"asset":source["asset"],"authors":source["authors"],"page":source["page"],"licence":source["spdx"],
             "source_sha256":{k:v["sha256"] for k,v in source["maps"].items()},"dds_sha256":images,
             "swatch_sha256":sha256(material_preview(preset)).hexdigest(),"height_png_sha256":sha256(height).hexdigest(),
-            "pack_sha256":sha256(package.read_bytes()).hexdigest(),"pack_bytes":package.stat().st_size,"size":[512,512],"mips":10}
+            "pack_sha256":sha256(package.read_bytes()).hexdigest(),"pack_bytes":package.stat().st_size,"size":[1024,1024],"mips":11}
 
 
 class BundledRoadPhotoTests(unittest.TestCase):

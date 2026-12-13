@@ -56,7 +56,7 @@ def compile_recipe(code, current=None):
                 raise ValueError("build() 应位于脚本末尾。")
             if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
                 value = deepcopy(expr(stmt.value))
-                if len(json.dumps(value, allow_nan=False)) > 32000:
+                if len(json.dumps(value, allow_nan=False)) > (1024*1024 if isinstance(value,dict) and 'settings' in value else 32000):
                     raise ValueError("配方值过大。")
                 dest = stmt.targets[0]
                 if isinstance(dest, ast.Name) and not dest.id.startswith("_") and dest.id != "build":
@@ -85,6 +85,6 @@ def compile_recipe(code, current=None):
                 raise ValueError("请用 build(配方) 结束脚本。")
     except (KeyError, IndexError, TypeError, ArithmeticError, RecursionError) as exc:
         raise ValueError(f"第 {stmt.lineno} 行的字段或运算无效。") from exc
-    if not isinstance(result, dict) or len(json.dumps(result, allow_nan=False)) > 32000:
+    if not isinstance(result, dict) or len(json.dumps(result, allow_nan=False)) > 1024*1024:
         raise ValueError("build() 需要有效的工程配方。")
     return result

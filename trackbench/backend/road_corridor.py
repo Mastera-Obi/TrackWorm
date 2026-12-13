@@ -30,7 +30,7 @@ def _bend(a, b, c, width, extent, pinned=False):
     # change at the apex of a spline between sparse OSM nodes.
     approach = min(.48*first, .48*second, 65.)
     transition = .16
-    count = 2*max(2, ceil(abs(angle)/(2*radians(3)*(1-transition))), ceil(approach/3.5))
+    count = 2*max(2, ceil(abs(angle)/(2*radians(1.35)*(1-transition))), ceil(approach/2.5))
     def unit_curve(count):
         t = (np.arange(count)+.5)/count
         heading = np.where(t<transition, t*t/(2*transition),
@@ -84,11 +84,27 @@ def rounded_alignments(roads, *, extent=None, protected=()):
                 neighbours[b].add(a)
         for p in points:
             sizes[p] = min(sizes.get(p, road.width), road.width)
+    # Remove survey jitter on dense traces once per physical node, in both
+    # directions. Intersections, stops, way ends and meaningful turns stay fixed.
+    boundaries = {p for points in chains for p in (points[0], points[-1])}
+    adjusted = {}
+    for p, adj in neighbours.items():
+        if len(adj) != 2 or p in fixed or p in boundaries:
+            continue
+        a, c = sorted(adj)
+        chord = LineString([a,c])
+        if chord.length > 24 or chord.distance(Point(p)) > .32:
+            continue
+        q = chord.interpolate(chord.project(Point(p)))
+        candidate = (p[0]*.3 + q.x*.7, p[1]*.3 + q.y*.7)
+        if extent is None or extent.covers(LineString([a,candidate,c])):
+            adjusted[p] = candidate
     curves = {}
     for p, adj in neighbours.items():
         if len(adj) == 2:
             a, c = sorted(adj)
-            curves[p] = (a, c, _bend(a, p, c, sizes[p], extent, p in fixed))
+            curves[p] = (a, c, _bend(adjusted.get(a,a), adjusted.get(p,p), adjusted.get(c,c),
+                                     sizes[p], extent, p in fixed))
     result = []
     for road, points in zip(roads, chains):
         ring = road.line.is_ring
@@ -114,6 +130,112 @@ def rounded_alignments(roads, *, extent=None, protected=()):
     return result
 
 
+def fit_mountain_clearance(roads, minimum, progress=None):
+    """Trim estimated pavement beside a separate parallel arm, never at a crossing."""
+    import shapely
+    from shapely.ops import substring
+    from itertools import chain
+
+    def budget(road):
+        d = road.width_decision
+        if not d or not d.paved_margin or d.source not in ("road_class","lanes","neighbor_lanes"):
+            return 0.
+        # Keep two 3.2 m lanes where there are two. Do not take more than
+        # the added verges plus 30 cm per lane, or violate a user minimum.
+        floor = max(minimum or 0., 5.6 if d.lanes==1 else 3.2*(d.lanes or 2)+.4)
+        return max(0., min(road.width-floor,2*d.paved_margin+.30*(d.lanes or 2)))
+
+    sample, ids, stations, steps = [], [], [], []
+    for k,road in enumerate(roads):
+        if not road.motor:
+            continue
+        count = max(1,ceil(road.line.length/2.5))
+        step = road.line.length/count
+        if step < .1:
+            continue
+        s = (np.arange(count)+.5)*step
+        sample.append(get_coordinates(line_interpolate_point(road.line,s)))
+        ids.extend([k]*count)
+        stations.extend(s)
+        steps.extend([step]*count)
+    if not sample:
+        return roads,0,0
+    xy = np.vstack(sample)
+    owner,station,step = map(np.asarray,(ids,stations,steps))
+    axes = np.asarray([r.line for r in roads],dtype=object)[owner]
+    half = np.asarray([r.width/2 for r in roads])[owner]
+    spare = np.asarray([budget(r) for r in roads])[owner]
+    def offset(sign):
+        return get_coordinates(line_interpolate_point(axes,station+sign*step*.49))
+    tangent = offset(1)-offset(-1)
+    tangent /= np.maximum(1.e-8,np.linalg.norm(tangent,axis=1))[:,None]
+    pts = shapely.points(xy)
+    tree = shapely.STRtree(pts)
+    cuts = np.zeros(len(xy))
+    conflict = np.zeros(len(xy),dtype=bool)
+    for start in range(0,len(xy),1024):
+        checkpoint(progress)
+        a,b = tree.query(pts[start:start+1024],predicate="dwithin",distance=min(18.,2*half.max()+1.))
+        a += start
+        far = (owner[a]!=owner[b]) | (np.abs(station[a]-station[b])>26.)
+        parallel = np.abs(np.sum(tangent[a]*tangent[b],axis=1))>.965
+        a,b = a[far & parallel],b[far & parallel]
+        d = xy[b]-xy[a]
+        along = np.abs(np.sum(d*tangent[a],axis=1))
+        gap = np.abs(d[:,0]*tangent[a,1]-d[:,1]*tangent[a,0])
+        loss = half[a]+half[b]+.45-gap
+        # Ignore shared alignments (e.g. A to B and back), tangent joins and junctions.
+        take = (gap>3.5)&(along<1.6)&(loss>0)
+        a,b,loss = a[take],b[take],loss[take]
+        reserve = spare[a]+spare[b]
+        np.maximum.at(cuts,a,spare[a]*np.minimum(1.,2*loss/np.maximum(reserve,1.e-6)))
+        conflict[a[loss>reserve/2+.45]]=True
+    parts = defaultdict(list)
+    unresolved=0
+    # Require a sustained conflict. Expand its zone to leave room for the
+    # same smooth end transitions used by asphalt and painted stripes.
+    cursor = 0
+    for k,group in groupby(ids):
+        n = sum(1 for _ in group)
+        sl = slice(cursor,cursor+n)
+        cursor+=n
+        keep = (cuts[sl]>.04)|conflict[sl]
+        boundaries = np.flatnonzero(np.diff(np.r_[False,keep,False]))
+        zones=[]
+        for i,j in boundaries.reshape(-1,2):
+            ds = step[sl][i]
+            if (j-i)*ds < 9:
+                continue
+            if conflict[sl][i:j].any():
+                unresolved+=1
+            trim = float(cuts[sl][i:j].max())
+            if trim<=.04:
+                continue
+            road=roads[k]
+            left,right = max(0.,i*ds-14.),min(road.line.length,j*ds+14.)
+            if left < 8:left=0.
+            if road.line.length-right < 8:right=road.line.length
+            if zones and left<=zones[-1][1]+12.:
+                left,_,previous=zones.pop()
+                trim=max(trim,previous)
+            zones.append((left,right,trim))
+        if not zones:
+            continue
+        d=road.width_decision
+        last=0.
+        for a,b,trim in zones:
+            if a>last:
+                parts[k].append(replace(road,line=substring(road.line,last,a)))
+            width=round(road.width-trim,4)
+            decision=replace(d,metres=width,factor=round(width/d.base,5),
+                             paved_margin=max(.20,round(d.paved_margin-trim/2,4)),clearance_trim=round(trim,3))
+            parts[k].append(replace(road,line=substring(road.line,a,b),width=width,width_decision=decision))
+            last=b
+        if last<road.line.length:
+            parts[k].append(replace(road,line=substring(road.line,last,road.line.length)))
+    return list(chain.from_iterable(parts.get(i,[r]) for i,r in enumerate(roads))),len(parts),unresolved
+
+
 def endpoint_widths(roads):
     neighbors = defaultdict(dict)
     for road in roads:
@@ -122,7 +244,7 @@ def endpoint_widths(roads):
     return {p:sum(ends.values())/len(ends) for p,ends in neighbors.items()}
 
 
-def width_stations(line,width,ends):
+def width_stations(line,width,ends,*,margin=None,end_margins=None):
     """Paired edges and paint share exactly the same width through a way boundary."""
     length=line.length
     taper=min(length/2,max(12.,max(abs(w-width) for w in ends)*4))
@@ -138,6 +260,9 @@ def width_stations(line,width,ends):
     weights=np.clip(np.stack((stations,length-stations))/taper,0.,1.)
     weights=1-weights*weights*(3-2*weights)
     widths=width+(ends[0]-width)*weights[0]+(ends[1]-width)*weights[1]
+    if margin is not None:
+        edges=margin+(end_margins[0]-margin)*weights[0]+(end_margins[1]-margin)*weights[1]
+        return center,normals,widths,edges
     return center,normals,widths
 
 
@@ -149,7 +274,7 @@ def footprints(roads, progress=None):
         line, width = road.line, road.width
         ends = [neighbors[key(p)] for p in (line.coords[0],line.coords[-1])]
         if all(abs(w-width) < .01 for w in ends):
-            result.append(line.buffer(width/2, quad_segs=8))
+            result.append(line.buffer(width/2, quad_segs=20))
             continue
         center,normals,widths=width_stations(line,width,ends)
         left,right=center+normals*widths[:,None]/2,center-normals*widths[:,None]/2

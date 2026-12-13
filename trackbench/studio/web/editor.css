@@ -1,0 +1,49 @@
+:root {
+  --sidebar:clamp(340px,27vw,400px);
+  --paper:#fff; --under:#f5f7fa; --soft:#f0f3f7; --line:#e0e5ec;
+  --copy:#1e2635; --copy-secondary:#586578; --control-line:#ccd4df;
+  --brand:#19baca; --accent:#026d83; --accent-deep:#065b70; --accent-pale:#e4f6fa;
+  --on-accent:#fff; --good:#14738c; --good-pale:#deeff8;
+}
+:root[data-theme=dark] {
+  --paper:#222834; --panel:#1c212b; --under:#141922; --soft:#262e3b; --line:#333d4e;
+  --copy:#f1f4fa; --copy-secondary:#b3bfd1; --control-line:#465469;
+  --brand:#52cce2; --accent:#83deed; --accent-deep:#235c6e; --accent-pale:#193945;
+  --on-accent:#10232d; --good:#83deed; --good-pale:#193945;
+}
+.masthead .brand-chip {background:#262c39;border:0;border-radius:10px}
+.masthead .brand-chip img {filter:brightness(0) invert(1)}
+.editor-tabs {display:grid;grid-template-columns:1fr 1fr 1fr 1.55fr;gap:4px;padding:12px 14px;background:var(--panel);border-bottom:1px solid var(--line)}
+.editor-tabs button {padding:9px 0;font-size:13px;font-weight:600;color:var(--copy-secondary);border-radius:8px}
+.editor-tabs button:hover {background:var(--soft)}
+.editor-tabs button[aria-pressed=true] {background:var(--accent-pale);color:var(--accent)}
+.inspector-scroll {padding:17px 16px 22px}
+.editor-pane>h2 {font-size:18px;margin:0 0 14px}
+.editor-pane .studio-field,.editor-pane .advanced-inputs label {font-size:13px}
+.editor-pane .studio-field :is(input,select) {min-height:38px}
+.editor-pane .height-field,.editor-pane .material-grid label:has(#road-material) {grid-column:1/-1}
+.editor-pane .height-field {margin-bottom:3px}
+#road-profile-hint,.editor-pane .param-note {line-height:1.65;font-size:12px;color:var(--copy-secondary)}
+.editor-pane .quality-box,.editor-pane .forest-fields,.preset-callout {padding:14px;border:1px solid var(--line);background:var(--panel);border-radius:13px;margin-top:14px}
+.preset-callout {display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between}
+.preset-callout p {font-size:12px;color:var(--copy-secondary);margin-top:4px}
+.preset-callout button {color:var(--accent);border-color:var(--control-line);font-size:12px}
+.planting-preview {width:100%;display:block;border-radius:8px;grid-column:1/-1}
+.forest-fields .param-note {display:block;margin-top:6px;grid-column:1/-1}
+.inspector .build-footer {padding:10px 16px 14px}
+#design-summary {color:var(--accent);font-size:12px;font-weight:600;display:block;text-align:left;padding:4px 0 8px}
+#design-summary:hover {text-decoration:underline}
+#slope-review {display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:12px;margin:8px 0}
+.inspector .build-btn {background:#076b82;color:white;border:0;border-radius:10px}
+.inspector .build-btn:hover {background:#07586c}
+.inspector .mode {height:69px}
+.map-references {display:grid;gap:9px;padding-top:12px;border-top:1px solid var(--line);margin-top:10px}
+.map-references a {color:var(--accent);text-decoration:none}
+.map-references a:hover {text-decoration:underline}
+#layer-panel {max-height:calc(100% - 120px);overflow:auto}
+@media(max-height:740px) {
+  .editor-tabs {padding-block:7px}
+  .inspector-scroll {padding-top:10px}
+  .inspector .mode {height:55px}
+  .inspector .build-footer {padding-block:7px}
+}

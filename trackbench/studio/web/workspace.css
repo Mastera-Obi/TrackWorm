@@ -75,7 +75,7 @@
   border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-pale);
 }
 .studio-field {display:flex;flex-direction:column;gap:5px;margin:10px 0}
-:root:not([data-mode=expert]) #asset-track-row,.geometry:has(#scenery-assets option[value=bundled]:checked) #asset-track-row {display:none}
+body:has(#scenery-assets option[value=bundled]:checked) #asset-track-row {display:none}
 #asset-track-hint {color:var(--copy-secondary);font-size:11px;line-height:1.5}
 .studio-field :is(input,select,textarea),.theme-control select,.job-picker select {padding:7px 8px;width:100%;font:inherit;min-height:33px}
 .material-grid,.expert-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 9px}

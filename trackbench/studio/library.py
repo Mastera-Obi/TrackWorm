@@ -26,6 +26,7 @@ FORMATS = {
     "obj": ".obj",
     "obj_bundle": ".obj.zip",
     "fbx": ".fbx",
+    "dae": ".dae",
     "metadata": ".sources.json",
     "attribution": ".attribution.txt",
 }
@@ -182,11 +183,13 @@ class ProjectLibrary:
                     ("road_width", "road_width"),
                     ("terrain_step", "terrain_spacing"),
                     ("guardrails", "guardrails"),
+                    ("bridge_assets", "bridge_assets"),
+                    ("terrain_grade", "terrain_grade"),
                     ("vegetation", "vegetation"),
                     *((key, key) for key in ("vegetation_density", "vegetation_distribution", "road_profile",
                                              "road_material", "ground_material", "max_grade", "smoothing", "side_blend", "drive_width_min",
-                                             "road_environment","road_markings","width_compensation","scenery_assets","asset_track",
-                                             "terrain_coverage","corridor_threshold_km","corridor_radius_m","survey",
+                                             "road_environment","road_markings","width_compensation","mountain_bias","scenery_assets","asset_track",
+                                             "terrain_coverage","corridor_threshold_km","corridor_radius_m","survey","fit_survey","roadside_kit","width_overrides","tree_filter","tree_skip","district","zones","district_density","district_seed","water","corner_fit",
                                              "road_crown_pct","road_offset","drain_depth","drain_width","side_transition",
                                              "transverse_markings","session_type","layout_points")),
                 )

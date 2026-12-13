@@ -60,6 +60,8 @@ class BuildWorker:
     """Only the queue's scheduler thread calls run. It reaps the process before releasing a job."""
     def __init__(self, cache):
         self.cache = cache
+        self._access = Lock()
+        self._owner = None
         self.process = self.channel = self.scratch = None
 
     def _start(self):
@@ -76,11 +78,24 @@ class BuildWorker:
         finally:
             child.close()
 
+    def interrupt(self):
+        # recv() can be waiting for the rest of a large IPC frame. Only the
+        # scheduler calls run(), and only the current job may interrupt it.
+        with self._access:
+            if self._owner is not None:
+                try:
+                    self._owner.terminate()
+                except (OSError, ValueError):
+                    pass
+
     def run(self, function, arguments, directory, progress):
         progress.check()
         if self.process is None:
             self._start()
         try:
+            with self._access:
+                self._owner = self.process
+            progress.check()
             self.channel.send((function, arguments, directory))
             while True:
                 progress.check()
@@ -105,21 +120,36 @@ class BuildWorker:
                         raise RuntimeError("无效的构建进程响应。")
                 elif not self.process.is_alive():
                     raise EOFError
-        except BuildCancelled:
-            self.close()
-            raise
         except (EOFError, BrokenPipeError, ConnectionResetError, OSError) as error:
             self.close()
-            raise ValueError("构建进程已退出。后续任务将重新启动构建进程。") from error
+            progress.check()
+            raise ValueError("生成进程已退出。下一项任务会自动重新启动。") from error
+        finally:
+            with self._access:
+                self._owner = None
+            # Cancellation can also race with receipt of a complete result.
+            try:
+                progress.check()
+            except BuildCancelled:
+                self.close()
+                raise
 
     def close(self):
-        process, self.process = self.process, None
+        with self._access:
+            self._owner = None
+            process, self.process = self.process, None
         if process is not None:
             if process.pid is not None:
                 if process.is_alive():
                     process.terminate()
-                process.join()
-            process.close()
+                process.join(timeout=1.5)
+                if process.is_alive():
+                    process.kill()
+                    process.join(timeout=1.5)
+            if not process.is_alive():
+                process.close()
+            else:
+                logging.getLogger(__name__).error("Worker did not exit after kill")
         if self.channel is not None:
             self.channel.close()
             self.channel = None

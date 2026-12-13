@@ -28,7 +28,7 @@ _SOURCE = ("车道数量、单行和禁划线优先采用道路标签。边线�
            "按练习道路规则生成，未经实地测绘。")
 
 
-def _stripe_plan(tags, width, estimated_lanes=None):
+def _stripe_plan(tags, width, estimated_lanes=None, margin=.30):
     """Return lateral offset (positive is geographic right in AC x/z), material and dash flag."""
     kind = tags.get("highway", "road")
     if (width < 3 or kind not in MOTOR_CLASSES or kind == "track"
@@ -53,7 +53,7 @@ def _stripe_plan(tags, width, estimated_lanes=None):
             lanes = max(1, min(3, int(width / 3.3))) if single else (2 if width >= 5.2 else 1)
     # Physically implausible or contradictory counts do not create dozens of overlapping stripes.
     lanes = max(1, min(24, lanes))
-    border = width / 2 - .30
+    border = width / 2 - margin
     stripes = [(-border, WHITE, False), (border, WHITE, False)]
     if lanes < 2:
         return tuple(stripes)
@@ -68,7 +68,8 @@ def _stripe_plan(tags, width, estimated_lanes=None):
         dividers = {left, left + shared}
     for i in range(1, lanes):
         separated = i in dividers
-        stripes.append((width * (i/lanes - .5), YELLOW if separated else WHITE, not separated))
+        span = width-2*margin if margin != .30 else width
+        stripes.append((span * (i/lanes - .5), YELLOW if separated else WHITE, not separated))
     return tuple(stripes)
 
 
@@ -231,6 +232,11 @@ class MarkingPlan:
                 unique[key] = road
         roads = tuple(unique.values())
         widths = endpoint_widths(roads)
+        verges = defaultdict(list)
+        for r in roads:
+            for p in (r.line.coords[0],r.line.coords[-1]):
+                verges[point_key(p)].append(getattr(r.width_decision,"paved_margin",0.) or .30)
+        margins = {p:sum(v)/len(v) for p,v in verges.items()}
         stripes = defaultdict(list)
         bars = []
         for road in roads:
@@ -251,7 +257,8 @@ class MarkingPlan:
                 continue
             way = self.ways.get(road.way_id)
             tags = way.tags if way is not None else {}
-            recipe = _stripe_plan(tags, road.width, getattr(road.width_decision, "lanes", None))
+            margin = getattr(road.width_decision, "paved_margin", 0.) or .30
+            recipe = _stripe_plan(tags, road.width, getattr(road.width_decision, "lanes", None),margin)
             if not recipe:
                 continue
             tagged = any(k in tags for k in ("lanes", "lanes:forward", "lanes:backward", "lanes:both_ways",
@@ -271,13 +278,16 @@ class MarkingPlan:
                 if delta < 0:
                     axis = axis.reverse()
             ends=[widths[point_key(p)] for p in (axis.coords[0],axis.coords[-1])]
-            if max(abs(w-road.width) for w in ends)<.01:
+            edge_ends=[margins[point_key(p)] for p in (axis.coords[0],axis.coords[-1])]
+            if max(abs(w-road.width) for w in ends)<.01 and max(abs(m-margin) for m in edge_ends)<.001:
                 stripes[recipe, symmetric].append(axis)
             else:
-                center,normals,local=width_stations(axis,road.width,ends)
+                center,normals,local,edge=width_stations(axis,road.width,ends,margin=margin,end_margins=edge_ends)
                 for offset,color,dashed in recipe:
-                    if abs(abs(offset)-(road.width/2-.30)) < 1e-6:
-                        displacement=np.sign(offset)*(local/2-.30)
+                    if abs(abs(offset)-(road.width/2-margin)) < 1e-6:
+                        displacement=np.sign(offset)*(local/2-edge)
+                    elif margin != .30:
+                        displacement=(local-2*edge)*(offset/(road.width-2*margin))
                     else:
                         displacement=local*(offset/road.width)
                     stripe=LineString(center+normals*displacement[:,None])

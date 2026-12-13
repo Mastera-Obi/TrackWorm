@@ -2,10 +2,10 @@
 
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
-from math import ceil, cos, floor, hypot, pi, sin, sqrt
+from math import ceil, cos, floor, gcd, hypot, pi, sin, sqrt
 import random
 
-from shapely import constrained_delaunay_triangles, coverage_union_all
+from shapely import STRtree, constrained_delaunay_triangles, coverage_union_all
 from shapely.errors import GEOSException
 from shapely.geometry import LineString, Point, Polygon, box
 from shapely.geometry.polygon import orient
@@ -88,13 +88,14 @@ AUTO_MESHES = ("TREE_CANOPIES", "TREE_TRUNKS")
 PHOTO_CROWN_BLOCK = (30, 40)
 LEAF_FAMILIES = {"broadleaf": 0, "birch": 1, "poplar": 1, "pine": 2, "umbrella": 0,
                  "shrub": 3, "round-shrub": 3, "low-scrub": 3}
-MAX_FOREST_TREES = 4800
+MAX_FOREST_TREES = 9000
+MAX_ROADSIDE_TREES = 18000
 SCATTER_ID_BASE = 1_000_000
 _MODES = ("balanced", "roadside", "uniform")
-_ROADSIDE_SHARE = {"balanced": .53, "roadside": .87, "uniform": 0.}
+_ROADSIDE_SHARE = {"balanced": .53, "roadside": .94, "uniform": 0.}
 _OVERSTORY = ("broadleaf", "broadleaf", "pine", "pine", "birch", "poplar", "umbrella")
 _UNDERSTORY = ("shrub", "round-shrub", "low-scrub")
-# The widest automatic crown extends 6.1 m. Allow room for the guardrail at the road edge.
+# Default setback for the largest trees. Edge planting uses a crown-specific clearance.
 _ROAD_SETBACK = 8.0
 
 
@@ -106,21 +107,26 @@ def validate_scatter(density, distribution):
 
 
 def scatter_address(ident):
+    # Preserve legacy ID blocks, including uniform at 1,020,000.
+    if SCATTER_ID_BASE+30_000 <= ident < SCATTER_ID_BASE+30_000+MAX_ROADSIDE_TREES-10_000:
+        return "roadside", ident-SCATTER_ID_BASE-20_000
     mode, index = divmod(ident - SCATTER_ID_BASE, 10_000)
+    if mode == 1:
+        return "roadside", index
     return (_MODES[mode], index) if 0 <= mode < len(_MODES) and index < MAX_FOREST_TREES else None
 
 
 def _photo_crown(crowns, x, y, z, species, h, r, phase, rng):
     family = LEAF_FAMILIES[species]
-    base = SPECIES[species][4][0] * .76
+    base = SPECIES[species][4][0] * (.58 if h > 4 else .76)
     for j in range(5):
         center_sheet = j<3
-        angle = phase + j*pi/3 + (0 if center_sheet else pi/6)
+        angle = phase + j*pi/3 + (0 if center_sheet else pi/6) + rng.uniform(-.17,.17)
         sx, sz = cos(angle), sin(angle)
         nx, nz = -sz, sx
         width = r*rng.uniform(.88,1.)*(1 if center_sheet else .73)
         bottom = y+h*max(.035, base+rng.uniform(-.035,.03))
-        top = y+h*(1 if j==0 else rng.uniform(.94,1.) if center_sheet else rng.uniform(.77,.89))
+        top = y+h*(1 if j==0 else rng.uniform(.81,.98) if center_sheet else rng.uniform(.54,.81))
         first=len(crowns.points)
         for k in range(3):
             lateral=(k-1)*width
@@ -135,7 +141,7 @@ def _photo_crown(crowns, x, y, z, species, h, r, phase, rng):
                     normal_offset=r*(-.10 if center_sheet else .04)+row*r*.15
                 px=x+sx*lateral+nx*normal_offset
                 pz=z+sz*lateral+nz*normal_offset
-                py=top if row else bottom
+                py=(top - abs(k-1)*rng.uniform(.015,.14)*h) if row else bottom
                 crowns.points.append((px,py,pz))
                 normal=(px-x, .48*r+row*.58*r, pz-z)
                 length=hypot(*normal)
@@ -165,8 +171,8 @@ def add_tree(crowns, stems, x, y, z, species, scale, *, root_depth=.06):
         return stems.ring([(x + a * radius, y + level, z + b * radius)
                            for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))])
 
-    trunk_radius = max(.04, h * .019)
-    stems.connect(trunk(-root_depth, trunk_radius), trunk(h * waist, trunk_radius * .6))
+    trunk_radius = max(.025, h * rng.uniform(.008,.013)) if crowns.material == "leaf_cards" else max(.04, h*.019)
+    stems.connect(trunk(-root_depth, trunk_radius), trunk(h * waist, trunk_radius * .44))
     if crowns.material == "leaf_cards":
         if stems.material == "bark":
             stems.uvs.extend([(u,v) for v in (0., h*waist/1.7) for u in (0.,.33,.66,1.)])
@@ -246,7 +252,15 @@ class ForestLayout:
                     total += triangle.area
                     self.weights.append(total)
         self.stations, self.edges = [], []
+        self.edge_land = prep(inside)
         if road is not None and not road.is_empty:
+            self.edge_land = prep(inside.difference(road))
+            boundaries = []
+            for polygon in _polygons(road):
+                for ring in (polygon.exterior, *polygon.interiors):
+                    coords = list(ring.coords)
+                    boundaries.extend(LineString(coords[i:i+25]) for i in range(0,len(coords)-1,24))
+            self.road_index = STRtree(boundaries)
             inside = inside.difference(road.buffer(_ROAD_SETBACK, quad_segs=4))
             # Canonical ring orientation points the right-hand normal into plantable land,
             # including the inside of a hairpin or a roundabout island.
@@ -295,17 +309,33 @@ class ForestLayout:
                            rng.uniform(.24, .57) * radius, rng.choice(_OVERSTORY)))
         return groves
 
-    def _beside_road(self, rng):
-        station = rng.random() * self.stations[-1]
-        i = min(bisect_right(self.stations, station), len(self.edges) - 1)
-        along = station - (self.stations[i - 1] if i else 0)
+    def _edge_point(self, station, offset):
+        i = min(bisect_right(self.stations, station), len(self.edges)-1)
+        along = station - (self.stations[i-1] if i else 0)
         x, z, tx, tz = self.edges[i]
-        offset = _ROAD_SETBACK + 1 + 66 * rng.random() ** 2.2
-        return x + tx * along + tz * offset, z + tz * along - tx * offset
+        return x + tx*along + tz*offset, z + tz*along - tx*offset
+
+    def _beside_road(self, rng, index, close):
+        # Low discrepancy spacing keeps the first part of the density slider
+        # spread along both edges rather than clustering in a few bends.
+        station = ((index*.61803398875 + .01) % 1) * self.stations[-1]
+        offset = 5.8 + 13 * rng.random() ** 1.8 if close else _ROAD_SETBACK + 1 + 45 * rng.random() ** 2.2
+        return self._edge_point(station, offset)
 
     def sites(self, height, distribution, progress=None):
-        if self.allowed is None:
+        close = distribution == "roadside" and bool(self.edges)
+        if self.allowed is None and not close:
             return ()
+        capacity = self.capacity
+        if close:
+            perimeter = self.stations[-1]
+            capacity = min(MAX_ROADSIDE_TREES, max(capacity, round(perimeter*1.24)))
+            # One continuous row on the pavement boundary, including inner rings.
+            # A coprime stride lets low densities cover the full road as well.
+            first_row = max(1, round(perimeter/3.35))
+            stride = max(1, round(first_row*.61803398875))
+            while gcd(stride, first_row) != 1:
+                stride += 1
         rng = random.Random(f"{self.seed}/forest/{distribution}")
         groves = self._groves()
         grove_share = .46 if distribution == "uniform" else .79
@@ -313,37 +343,64 @@ class ForestLayout:
         sites, occupied = [], {}
         id_start = SCATTER_ID_BASE + _MODES.index(distribution) * 10_000
         # Bounded retries on narrow DEM strips and on areas almost completely covered by asphalt.
-        for attempt in range(max(90, self.capacity * 12)):
+        for attempt in range(max(90, capacity * 12)):
             if attempt % 256 == 0:
-                update(progress, 60 * len(sites) / self.capacity, f"正在核对植被落点 {len(sites):,} 株")
+                update(progress, 60 * len(sites) / capacity, f"正在核对植被落点 {len(sites):,} 株")
             near = rng.random() < road_share
             dominant = None
-            if near:
-                x, z = self._beside_road(rng)
+            front = close and attempt < first_row
+            shrub = close and near and not front and rng.random() < .26
+            if front:
+                near = True
+                species = rng.choice(("broadleaf","pine","birch","poplar","broadleaf"))
+                size = round(rng.uniform(.94,1.28),3)
+                radius = SPECIES[species][3]*size*1.08
+                offset = max(2.85, radius+.65) + rng.uniform(0,.55)
+                station = ((attempt*stride)%first_row + rng.uniform(.4,.6))*perimeter/first_row
+                x,z = self._edge_point(station,offset)
+            elif shrub:
+                species = rng.choice(_UNDERSTORY)
+                size = round(rng.uniform(.78,1.17),3)
+                x,z = self._edge_point(rng.random()*perimeter,rng.uniform(2.65,3.65))
+            elif near:
+                x, z = self._beside_road(rng, attempt, close)
             elif rng.random() < grove_share:
                 gx, gz, ax, az, long, short, dominant = rng.choice(groves)
                 u, v = rng.gauss(0, long), rng.gauss(0, short)
                 x, z = gx + ax * u - az * v, gz + az * u + ax * v
             else:
                 x, z = self._uniform_site(rng)
-            if not self.allowed.contains(Point(x, z)):
+            land = self.edge_land if near and close else self.allowed
+            point = Point(x, z)
+            if land is None or not land.contains(point):
                 continue
             cell_x, cell_z = floor(x / 4), floor(z / 4)
-            if any((x - ox) ** 2 + (z - oz) ** 2 < 3.8 ** 2
+            spacing = (1.6 if shrub else 2.45 if front else 2.85) if close else 3.8
+            if any((x - ox) ** 2 + (z - oz) ** 2 < spacing ** 2
                    for ix in range(cell_x - 1, cell_x + 2) for iz in range(cell_z - 1, cell_z + 2)
                    for ox, oz in occupied.get((ix, iz), ())):
                 continue
             y = height(x, z)
             if y is None:
                 continue
-            if rng.random() < (.22 if near else .055):
-                species = rng.choice(_UNDERSTORY)
-            else:
-                species = dominant if dominant and rng.random() < .63 else rng.choice(_OVERSTORY)
-            size = round(rng.uniform(.76, 1.32) if near else rng.uniform(.94, 1.55), 3)
-            sites.append(ForestSite(id_start + len(sites), x, y, z, species, size))
+            if not (front or shrub):
+                if rng.random() < (.08 if close else .22 if near else .055):
+                    species = rng.choice(_UNDERSTORY)
+                else:
+                    species = dominant if dominant and rng.random() < .63 else rng.choice(_OVERSTORY)
+                size = round(rng.uniform(.94 if close else .76, 1.4 if close else 1.32) if near else rng.uniform(.94, 1.55), 3)
+            if close:
+                # Include the bowed sheets and random crown multiplier, and
+                # check the opposite arm of a hairpin as well as the source edge.
+                clearance = max(2.5, .42 + SPECIES[species][3]*size*1.08)
+                if self.road_index.query(point, predicate="dwithin", distance=clearance).size:
+                    continue
+            ident = id_start + len(sites)
+            if close and len(sites) >= 10_000:
+                ident += 10_000
+            sites.append(ForestSite(ident, x, y, z, species, size))
             occupied.setdefault((cell_x, cell_z), []).append((x, z))
-            if len(sites) == self.capacity:
+            if len(sites) == capacity:
                 break
         return tuple(sites)
 
@@ -385,7 +442,7 @@ def _parts_of_line(geometry):
 
 def _rail_run(mesh, line, surface, post_step, progress=None, *, engineered=False):
     # Keep bends as vertices. Additional subdivisions carry the road elevation.
-    points = list(line.simplify(.025 if engineered else .12).segmentize(3. if engineered else 5.).coords)
+    points = list(line.simplify(.006 if engineered else .12).segmentize(2. if engineered else 5.).coords)
     if len(points) < 2:
         return
     prior = None
@@ -455,7 +512,7 @@ def _rail_outline(sections, mask):
     if not motor:
         return LineString()
     paved = mask if len(motor) == len(sections) else unary_union(footprints(motor))
-    rails = paved.simplify(.025).buffer(.85,quad_segs=8).boundary
+    rails = paved.simplify(.006).buffer(.85,quad_segs=16).boundary
     # Remove the semicircular end caps at genuine dead ends, while keeping
     # through routes continuous across OSM way splits and changes in width.
     axes = physical_lines(motor)

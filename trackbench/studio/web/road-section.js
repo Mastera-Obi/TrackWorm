@@ -8,7 +8,7 @@ export function roadSectionEditor(){
   function paint(){
     const inputs=Object.entries(fields),invalid=inputs.some(([id])=>!el(id).validity.valid);
     const forced=value('road-width',0),floor=value('drive-width-min',0);
-    const samples={auto:10,urban:14,rural:7,mountain:6.5},width=forced>0?forced:Math.max(samples[el('road-environment').value]||10,floor);
+    const samples={auto:10,urban:14,rural:7,mountain:el("width-compensation").value?7*value("width-compensation",1):8.4+Number(el("mountain-bias").value)},width=forced>0?forced:Math.max(samples[el('road-environment').value]||10,floor);
     const crown=value('road-crown',0),offset=value('road-offset',0);
     const terrain=el('include-terrain').checked,legacy=el('road-profile').value==='legacy';
     const depth=terrain?Math.max(0,value('drain-depth',0)):0,drain=depth?Math.max(.3,value('drain-width',1)):0;
@@ -62,7 +62,7 @@ export function roadSectionEditor(){
     for(const [id,[key,fallback]] of Object.entries(fields))el(id).value=settings[key]??fallback;
     el('side-transition').value=settings.side_transition||'smooth';el('transverse-markings').checked=!!settings.transverse_markings;paint();
   }
-  for(const id of [...Object.keys(fields),'road-width','road-environment','drive-width-min','side-blend','side-transition','transverse-markings','include-terrain','road-material','road-profile']){
+  for(const id of [...Object.keys(fields),'road-width','road-environment','mountain-bias','width-compensation','drive-width-min','side-blend','side-transition','transverse-markings','include-terrain','road-material','road-profile']){
     el(id).addEventListener('input',paint);
   }
   paint();return {read,restore,paint};

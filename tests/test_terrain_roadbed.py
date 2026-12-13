@@ -45,6 +45,7 @@ class RoadbedTests(unittest.TestCase):
         self.assertLess(np.max(np.abs(np.diff(list(heights.values()),n=2))),.12)
         comparison=scene["elevation_comparison"]
         self.assertEqual(scene["road_profile"],"terrain")
+        self.assertEqual(scene["vertical_transition_radius_m"],16.)
         self.assertGreater(comparison["ascent_m"],37)
         self.assertGreater(comparison["descent_m"],35)
         self.assertGreater(comparison["grade_percent"][1],23)

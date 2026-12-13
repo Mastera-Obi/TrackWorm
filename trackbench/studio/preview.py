@@ -36,6 +36,8 @@ PALETTE = {
     "paint_yellow": MATERIALS.get("paint_yellow", (None, (218,183,76)))[1],
     "leaf_cards": MATERIALS["leaf_cards"][1],
     **{key:MATERIALS[key][1] for key in LOCAL_TREE_MATERIALS},
+    "stone": MATERIALS["stone"][1],
+    **{key:MATERIALS[key][1] for key in ("water","plaster","brick","tile","glazing","concrete_wall")},
 }
 
 

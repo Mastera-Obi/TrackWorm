@@ -46,6 +46,29 @@ class CancellationTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.output = Path(directory.name) / "projects"
 
+    def test_remove_session_record_does_not_remove_project(self):
+        jobs = Jobs(self.output)
+        stop = Event()
+        def save(directory, progress):
+            stop.wait(3)
+            path = directory / "data.txt"
+            path.write_bytes(b"content")
+            return JobResult({}, {"sources":path}, None)
+        try:
+            item = jobs.submit("sample",save,request={"mode":"area"})["id"]
+            with self.assertRaises(RequestError) as e:
+                jobs.dismiss(item)
+            self.assertEqual(e.exception.status,409)
+            stop.set()
+            completed(jobs,item,"ready")
+            self.assertEqual(jobs.dismiss(item),{"removed":item})
+            self.assertFalse(jobs.list())
+            self.assertEqual(jobs.library.get(item)["name"],"sample")
+            self.assertEqual((self.output/item/"data.txt").read_bytes(),b"content")
+        finally:
+            stop.set()
+            jobs.close()
+
     def test_native_cancel_reaps_worker_and_its_scratch_before_next_job(self):
         with make_studio(self.output.parent / "cache", self.output) as server:
             jobs = server.studio.jobs

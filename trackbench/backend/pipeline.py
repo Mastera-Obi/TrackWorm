@@ -374,6 +374,8 @@ class MapBackend:
                 raw_network = network
                 network = clip_network(network, selection, progress)
 
+        if not roads and self.osm_path is not None and Path(self.osm_path).is_file() and (settings.water or settings.district=="auto"):
+            raw_network = self.local_network
         extent, footprint, coverage = build_coverage(bounds, selection, routes, mode, settings,radius)
         visual=getattr(progress, "geometry", None)
         if visual:
@@ -431,6 +433,8 @@ class MapBackend:
             scene["layouts"] = list(layouts)
         osm = None
         attribution = []
+        if network is None and raw_network and raw_network.scenery:
+            attribution.append(OSM_ATTRIBUTION)
         if network is not None:
             osm = {"source": network.source, "attribution": OSM_ATTRIBUTION,
                    "network_sha256": network_digest(network, section(progress, 73, 76)),
