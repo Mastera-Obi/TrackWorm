@@ -37,4 +37,4 @@ Run the commands from the repository root after installing the source dependenci
 ```
 
 可选的 Blender 往返测试需要先将 `TRACKBENCH_TEST_BLENDER` 设为本机 `blender.exe` 的完整路径。它会在临时目录中编辑 FBX，再用原工程重新打包。游戏内验证应另外记录车辆、布局和出生点。  
-Set `TRACKBENCH_TEST_BLENDER` to your local Blender executable to include the optional FBX round-trip test. The test edits and repackages a model in a temporary directory. Report the car, layout and spawn point separately for in-game tests. [Offline example](../examples/offline_demo.py) · [FBX round-trip test](../tests/test_backend_mesh_import.py) · [Release verification](https://github.com/panshangru-netizen/TrackWorm/releases/tag/v0.8.0-beta.2)
+Set `TRACKBENCH_TEST_BLENDER` to your local Blender executable to include the optional FBX round-trip test. The test edits and repackages a model in a temporary directory. Report the car, layout and spawn point separately for in-game tests. [Offline example](../examples/offline_demo.py) · [FBX round-trip test](../tests/test_backend_mesh_import.py) · [Release verification](https://github.com/Poon-KK/TrackWorm/releases/tag/v0.8.0-beta.2)

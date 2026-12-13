@@ -1,6 +1,6 @@
 # 运行环境与故障排查 · Runtime and troubleshooting
 
-[首页 / Home](../README.md) · [下载 0.8.0-beta.2 / Download](https://github.com/panshangru-netizen/TrackWorm/releases/tag/v0.8.0-beta.2) · [中文操作指南](guide.zh-CN.md) · [English user guide](guide.en.md)
+[首页 / Home](../README.md) · [下载 0.8.0-beta.2 / Download](https://github.com/Poon-KK/TrackWorm/releases/tag/v0.8.0-beta.2) · [中文操作指南](guide.zh-CN.md) · [English user guide](guide.en.md)
 
 ### 我该下载哪个文件？ · Which file should I download?
 

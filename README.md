@@ -4,9 +4,9 @@
 
 Pick a road you know on the world map. TrackWorm uses the area’s roads and elevation to build a first draft for Assetto Corsa on Windows. Preview it, take a drive and refine the track. Edit widths, grades and vegetation by hand, or ask an agent to draft the changes for you to review. For a city, work district by district: draw an area, build its connected roads, then explore the branches in free roam.
 
-[![Windows x64 beta.2 download](https://img.shields.io/badge/Windows_x64-v0.8.0--beta.2-0969DA)](https://github.com/panshangru-netizen/TrackWorm/releases/tag/v0.8.0-beta.2) [![PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/License-PolyForm_Noncommercial_1.0.0-2DA44E)](LICENSE)
+[![Windows x64 beta.2 download](https://img.shields.io/badge/Windows_x64-v0.8.0--beta.2-0969DA)](https://github.com/Poon-KK/TrackWorm/releases/tag/v0.8.0-beta.2) [![PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/License-PolyForm_Noncommercial_1.0.0-2DA44E)](LICENSE)
 
-[下载 / Downloads](https://github.com/panshangru-netizen/TrackWorm/releases/tag/v0.8.0-beta.2) · [中文指南](docs/guide.zh-CN.md) · [English guide](docs/guide.en.md) · [运行环境 / Requirements](docs/runtime.md) · [Agent Skill / 本地接口](trackbench/studio/data/skills/trackworm/SKILL.md)
+[下载 / Downloads](https://github.com/Poon-KK/TrackWorm/releases/tag/v0.8.0-beta.2) · [中文指南](docs/guide.zh-CN.md) · [English guide](docs/guide.en.md) · [运行环境 / Requirements](docs/runtime.md) · [Agent Skill / 本地接口](trackbench/studio/data/skills/trackworm/SKILL.md)
 
 ![TrackWorm 构建的山地道路与地形 / Mountain roads and terrain rendered from a TrackWorm build](docs/media/trackworm-terrain.webp)
 
@@ -57,7 +57,7 @@ The offline **Sample Hills** fixture produced a **304.56 m** outbound route, a *
 
 知道哪个岔口该接上、哪段坡该再缓一点，欢迎发 Issue。带上位置、你走的路线和一张图，就能让其他人按同一段路复现。也欢迎用 Pull Request 改建模、编辑器、文档、翻译、测试或 Agent 的操作流程。
 
-Found a junction that should connect, or a hill that looks wrong? Open an issue with the location, route and a screenshot so someone else can build the same stretch. Pull requests for geometry, editor tools, docs, translations, tests and agent workflows are welcome. [提 Issue / Open an issue](https://github.com/panshangru-netizen/TrackWorm/issues/new) · [Pull Requests](https://github.com/panshangru-netizen/TrackWorm/pulls)
+Found a junction that should connect, or a hill that looks wrong? Open an issue with the location, route and a screenshot so someone else can build the same stretch. Pull requests for geometry, editor tools, docs, translations, tests and agent workflows are welcome. [提 Issue / Open an issue](https://github.com/Poon-KK/TrackWorm/issues/new) · [Pull Requests](https://github.com/Poon-KK/TrackWorm/pulls)
 
 原创代码和素材按 PolyForm Noncommercial 1.0.0 提供，可用于非商业项目，也可阅读和修改源码。第三方软件、地理数据与素材沿用各自许可。Original code and assets are available to read, modify and use for noncommercial work under PolyForm Noncommercial 1.0.0. Third-party components and data retain their own terms. [License](LICENSE) · [Notice](NOTICE) · [Scenery credits](trackbench/studio/data/SCENERY-CREDITS.md)
 
