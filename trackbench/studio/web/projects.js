@@ -186,7 +186,20 @@ export function projectLibrary({request,post,open,reuse,current,changed,addVersi
     catch(error){el('rename-message').hidden=false;el('rename-message').textContent=error.message;}finally{submit.disabled=false;}
   };
   el('library-ac-config').onclick=el('result-ac-config').onclick=config;
-  el('pick-ac').onclick=async()=>{const btn=el('pick-ac');btn.disabled=true;const version=configVersion;try{const data=await post('/api/ac/pick',{});if(version===configVersion&&data.root)el('ac-root').value=data.root;}catch(e){if(version===configVersion)scanText(e.message);}finally{btn.disabled=false;}};
+  const macPicker=window.webkit?.messageHandlers?.pickACRoot;
+  if(macPicker){
+    el('ac-root').placeholder='例如 /Volumes/Games/steamapps/common/assettocorsa';
+    el('scan-ac').lastChild.textContent='查找本机游戏';
+  }
+  el('pick-ac').onclick=async()=>{
+    const btn=el('pick-ac'),version=configVersion;
+    btn.disabled=true;
+    try{
+      const root=macPicker ? await macPicker.postMessage(null) : (await post('/api/ac/pick',{})).root;
+      if(version===configVersion&&root)el('ac-root').value=root;
+    }catch(e){if(version===configVersion)scanText(e.message);}
+    finally{btn.disabled=false;}
+  };
   el('scan-ac').onclick=startScan;el('scan-stop').onclick=stopScan;
   el('ac-close').onclick=()=>el('ac-dialog').close();el('ac-dialog').onclose=()=>{++configVersion;stopScan();};
   el('ac-config-form').onsubmit=async e=>{

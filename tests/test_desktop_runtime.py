@@ -5,7 +5,22 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from trackbench.studio import desktop
+from trackbench.studio import desktop, project_api
+
+
+class MacFolderPickerTests(unittest.TestCase):
+    @patch.object(sys, "platform", "darwin")
+    @patch.object(project_api.subprocess, "run")
+    def test_ac_picker_preserves_path_and_handles_cancel(self, run):
+        run.return_value.returncode = 0
+        run.return_value.stdout = "/Volumes/游戏 库/assettocorsa/\n"
+        self.assertEqual(project_api._pick_root(), "/Volumes/游戏 库/assettocorsa/")
+        self.assertEqual(run.call_args.args[0][0], "/usr/bin/osascript")
+        run.return_value.stdout = "\n"
+        self.assertEqual(project_api._pick_root(), "")
+        run.return_value.returncode = 1
+        with self.assertRaisesRegex(ValueError, "输入游戏目录"):
+            project_api._pick_root()
 
 
 @unittest.skipUnless(sys.platform == "win32", "Windows desktop window selection")

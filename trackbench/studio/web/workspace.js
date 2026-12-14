@@ -49,7 +49,11 @@ export function studioPreferences({request,post,readRecipe,getProjectId,getProje
     if(aiConfigLoaded)return;
     try{const data=await request('/api/ai/config');providers=data.providers || [];el('ai-provider').replaceChildren(...providers.map(p=>new Option(p.label,p.id)));
       el('ai-provider').value=data.provider || providers[0]?.id || '';el('ai-url').value=data.base_url || '';el('ai-model').value=data.model || '';
-      el('ai-key').value='';el('ai-key').placeholder=data.has_key?'已配置密钥，留空保留':'输入密钥';el('ai-remember').checked=!!data.remember;aiConfigLoaded=true;
+      el('ai-key').value='';el('ai-key').placeholder=data.has_key?'已配置密钥，留空保留':'输入密钥';
+      el('ai-remember-option').hidden=!data.can_remember;
+      el('ai-session-note').hidden=!!data.can_remember;
+      el('ai-remember').checked=!!(data.can_remember && data.remember);
+      aiConfigLoaded=true;
     }catch(e){message('ai-status',e.message,true);}
   }
   async function loadFiles(){

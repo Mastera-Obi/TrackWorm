@@ -270,12 +270,13 @@ function setProvider(id) {
   el('url').value=selected.base_url; el('model').value=selected.model; el('key').value='';
   const has=active ? config.has_key : selected.remember;
   el('key').placeholder=has ? '已配置，留空保留' : ['ollama','custom'].includes(id) ? '本机服务可留空' : '输入当前服务的密钥';
-  el('remember').checked=has ? (active ? config.remember : selected.remember) : false;
+  el('remember').checked=config.can_remember && has ? (active ? config.remember : selected.remember) : false;
   el('models').replaceChildren(); el('forget').hidden=!has; notify('connection-status');
 }
 async function loadConnection() {
   config=await api('/api/ai/config');
   el('remember-option').hidden=!config.can_remember;
+  el('session-note').hidden=!!config.can_remember;
   const groups=[['国内服务',['deepseek','qwen','zhipu']],['美国服务',['openai','anthropic','gemini']],['本机或其他接口',['ollama','custom']]];
   el('provider').replaceChildren(...groups.map(([label,ids])=>{
     const group=make('optgroup'); group.label=label;

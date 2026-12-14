@@ -47,7 +47,7 @@ class ProjectWorkspaceTests(unittest.TestCase):
                                                    side_effect=AssertionError("network")):
             root = Path(folder).resolve()
             with studio_at(root) as call:
-                stable = new_project(call, formats=("project", "obj"))
+                stable = new_project(call, formats=("project", "obj", "dae"))
                 api = "/api/projects/" + stable
                 before = call("GET", api + "/plants")
                 original_dir = root / "output" / stable
@@ -80,6 +80,7 @@ class ProjectWorkspaceTests(unittest.TestCase):
                 self.assertEqual(call("GET", api + "/plants")["plants"], first_state["plants"])
                 self.assertEqual(call("GET", "/api/projects/" + first)["id"], stable)
                 current = call("GET", api)
+                self.assertIn(b"<COLLADA", call("GET", api + "/files/dae"))
                 self.assertEqual(current["save_number"], 3)
                 self.assertEqual(current["request"]["settings"]["vegetation_distribution"], "uniform")
                 self.assertEqual(current["request"]["settings"]["vegetation_density"], 65)

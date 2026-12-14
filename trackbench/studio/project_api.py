@@ -3,10 +3,12 @@
 from dataclasses import replace
 from pathlib import Path
 import re
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from urllib.parse import parse_qs
 
-from ..backend.products import FORMATS, export_products
+from ..backend.products import SUPPORTED_FORMATS, export_products
 from .catalog import pin_file
 from .jobs import RequestError
 from .library import project_name
@@ -48,7 +50,7 @@ def submit_plants(studio, ident, changes):
     if changes.get("revision_token", token) != token:
         raise ValueError("工程已更新，请重新打开。")
     name = project_name(changes.get("name", project["name"] + (" · 副本" if copy else "")))
-    formats = [f["format"] for f in project["files"] if f["format"] in FORMATS]
+    formats = [f["format"] for f in project["files"] if f["format"] in SUPPORTED_FORMATS]
     request = project["request"]
     if request:
         request["name"] = name
@@ -82,6 +84,20 @@ def submit_plants(studio, ident, changes):
 
 
 def _pick_root():
+    if sys.platform == "darwin":
+        # The HTTP handler runs off the main thread. Tk cannot start Cocoa here.
+        script = """
+        try
+            return POSIX path of (choose folder with prompt "选择 Assetto Corsa 安装目录")
+        on error number -128
+            return ""
+        end try
+        """
+        result = subprocess.run(["/usr/bin/osascript", "-e", script], capture_output=True, encoding="utf-8")
+        if result.returncode:
+            raise ValueError("无法打开目录选择器，请直接输入游戏目录。")
+        return result.stdout.removesuffix("\n")
+
     import tkinter
     from tkinter.filedialog import askdirectory
 

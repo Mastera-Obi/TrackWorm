@@ -2,7 +2,7 @@
 #import <WebKit/WebKit.h>
 
 @interface StudioHost : NSObject <NSApplicationDelegate, NSWindowDelegate, WKUIDelegate,
-                                  WKNavigationDelegate, WKDownloadDelegate>
+                                  WKNavigationDelegate, WKDownloadDelegate, WKScriptMessageHandlerWithReply>
 @property(nonatomic, strong) NSURL *studioURL;
 @property(nonatomic, strong) NSWindow *window;
 @property(nonatomic, strong) NSURL *downloadDirectory;
@@ -40,6 +40,13 @@
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action
  decisionHandler:(void (^)(WKNavigationActionPolicy))decision {
     NSURL *url = action.request.URL;
+    // Map exports use a local blob URL. Only accept downloads from this studio.
+    if (action.shouldPerformDownload && [url.scheme isEqualToString:@"blob"] &&
+        [self isStudioURL:action.sourceFrame.request.URL] &&
+        [self isStudioURL:[NSURL URLWithString:[url.absoluteString substringFromIndex:5]]]) {
+        decision(WKNavigationActionPolicyDownload);
+        return;
+    }
     if ([self isStudioURL:url]) {
         decision(action.shouldPerformDownload ? WKNavigationActionPolicyDownload
                                               : WKNavigationActionPolicyAllow);
@@ -62,7 +69,8 @@
 
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationResponse:(WKNavigationResponse *)response
  decisionHandler:(void (^)(WKNavigationResponsePolicy))decision {
-    NSHTTPURLResponse *http = (NSHTTPURLResponse *)response.response;
+    NSHTTPURLResponse *http = [response.response isKindOfClass:NSHTTPURLResponse.class]
+        ? (NSHTTPURLResponse *)response.response : nil;
     NSString *disposition = [http valueForHTTPHeaderField:@"Content-Disposition"].lowercaseString;
     decision([disposition hasPrefix:@"attachment"] || !response.canShowMIMEType
              ? WKNavigationResponsePolicyDownload : WKNavigationResponsePolicyAllow);
@@ -144,6 +152,41 @@
     [alert beginSheetModalForWindow:self.window completionHandler:nil];
 }
 
+- (void)webView:(WKWebView *)webView runJavaScriptConfirmPanelWithMessage:(NSString *)message
+ initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(BOOL))completion {
+    if (![self isStudioURL:frame.request.URL]) {
+        completion(NO);
+        return;
+    }
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = message;
+    [alert addButtonWithTitle:@"取消"];
+    [alert addButtonWithTitle:@"继续"];
+    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse result) {
+        completion(result == NSAlertSecondButtonReturn);
+    }];
+}
+
+// A file input cannot return the path of a selected directory. Only the
+// trusted main frame can ask for a path, and only via a user-selected folder.
+- (void)userContentController:(WKUserContentController *)controller
+      didReceiveScriptMessage:(WKScriptMessage *)message
+                 replyHandler:(void (^)(id, NSString *))reply {
+    if (!message.frameInfo.isMainFrame || ![self isStudioURL:message.frameInfo.request.URL] ||
+        ![message.name isEqualToString:@"pickACRoot"]) {
+        reply(nil, @"请从本机工作台选择目录。");
+        return;
+    }
+    NSOpenPanel *panel = NSOpenPanel.openPanel;
+    panel.title = @"选择 Assetto Corsa 安装目录";
+    panel.canChooseDirectories = YES;
+    panel.canChooseFiles = NO;
+    panel.canCreateDirectories = NO;
+    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse result) {
+        reply(result == NSModalResponseOK ? panel.URL.path : @"", nil);
+    }];
+}
+
 - (void)webView:(WKWebView *)webView runOpenPanelWithParameters:(WKOpenPanelParameters *)parameters
  initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(NSArray<NSURL *> *))completion {
     NSOpenPanel *panel = NSOpenPanel.openPanel;
@@ -217,7 +260,11 @@ int trackworm_run_window(const char *address) {
         window.contentMinSize = NSMakeSize(660, 480);
         [window center];
 
-        WKWebView *webView = [[WKWebView alloc] initWithFrame:window.contentView.bounds];
+        WKWebViewConfiguration *config = [WKWebViewConfiguration new];
+        [config.userContentController addScriptMessageHandlerWithReply:host
+                                                         contentWorld:WKContentWorld.pageWorld
+                                                                 name:@"pickACRoot"];
+        WKWebView *webView = [[WKWebView alloc] initWithFrame:window.contentView.bounds configuration:config];
         webView.UIDelegate = host;
         webView.navigationDelegate = host;
         window.contentView = webView;
@@ -225,6 +272,8 @@ int trackworm_run_window(const char *address) {
         [window makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
         [NSApp run];
+        [config.userContentController removeScriptMessageHandlerForName:@"pickACRoot"
+                                                          contentWorld:WKContentWorld.pageWorld];
         NSApp.delegate = nil;
         [NSFileManager.defaultManager removeItemAtURL:host.stagingDirectory error:NULL];
         return host.result;

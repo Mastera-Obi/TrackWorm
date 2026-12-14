@@ -61,6 +61,7 @@
       <label>AI 服务<select id="provider"></select></label>
       <label>API Key<input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="输入当前服务的密钥"></label>
       <label class="check" id="remember-option" hidden><input type="checkbox" id="remember">用当前 Windows 账户加密保存密钥</label>
+      <small id="session-note" hidden>密钥仅在本次运行中有效</small>
       <details id="advanced"><summary>模型和接口地址</summary>
         <label>基础地址<input type="url" id="url" required spellcheck="false" autocomplete="off"></label>
         <label>模型<input type="text" id="model" list="models" required spellcheck="false" autocomplete="off"><datalist id="models"></datalist></label>
