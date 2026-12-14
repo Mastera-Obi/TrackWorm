@@ -118,7 +118,7 @@ def metric_coverage(scene):
 def corridor_radius(settings, network, routes):
     from .road_design import resolve_width
     ways = {way for route in routes for way in route.way_ids}
-    widest = max((resolve_width(w.tags,settings,settings.drive_width_min,near_houses=True).metres
+    widest = max((resolve_width(w.tags,settings,settings.drive_width_min,near_houses=True,way_id=w.id).metres
                   for w in network.ways if w.id in ways),default=settings.road_width or 7.) if network else 0.
     return max(settings.corridor_radius_m, widest/2 + 3. + (settings.drain_width if settings.drain_depth else 0.))
 

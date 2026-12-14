@@ -92,7 +92,11 @@ class OfflinePipelineTests(unittest.TestCase):
         ground = set(next(mesh.positions for mesh in model.meshes if mesh.material == "terrain"))
         road_surface = set(next(mesh.positions for mesh in model.meshes if mesh.name == "1ROAD_L0"))
         self.assertGreater(len(ground & road_surface), 20)
-        self.assertTrue(all(normal[1] >= 0 for mesh in model.meshes for normal in mesh.normals))
+        # Pavement and ground face up. Closed bridge solids also need a downward underside.
+        self.assertTrue(all(normal[1] >= 0 for mesh in model.meshes
+                            if not mesh.name.startswith("TW_BRIDGE_") for normal in mesh.normals))
+        self.assertTrue(any(normal[1] < 0 for mesh in model.meshes
+                            if mesh.name=="TW_BRIDGE_GIRDERS" for normal in mesh.normals))
 
     def test_terrain_build_needs_no_osm_and_fails_clearly_for_missing_height(self):
         self.backend.osm_path = self.root / "missing.osm"

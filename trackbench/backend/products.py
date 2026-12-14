@@ -22,6 +22,7 @@ from .progress import checkpoint, section, update
 
 
 FORMATS = ("project", "ac", "obj", "fbx")
+SUPPORTED_FORMATS = (*FORMATS,"dae")
 PROJECT_FORMAT = "trackbench-project"
 PROJECT_VERSION = 1
 _MODEL_ENTRY = "model.json"
@@ -395,8 +396,8 @@ def export_products(model: TrackModel, output_dir: Path, metadata: dict, *, trac
     if isinstance(formats, str):
         formats = (formats,)
     requested = tuple(dict.fromkeys(formats))
-    if not requested or any(fmt not in FORMATS for fmt in requested):
-        raise ValueError("Choose one or more of these output formats: " + ", ".join(FORMATS))
+    if not requested or any(fmt not in SUPPORTED_FORMATS for fmt in requested):
+        raise ValueError("Choose one or more of these output formats: " + ", ".join(SUPPORTED_FORMATS))
     model_record = _model_record(model)
     _read_model(model_record, section(progress, 0, 18))
     metadata_data = _json_bytes(_metadata_object(metadata), pretty=True)
@@ -433,6 +434,10 @@ def export_products(model: TrackModel, output_dir: Path, metadata: dict, *, trac
                 with zipfile.ZipFile(file, "a") as package:
                     _zip_write(package, prefix + "DATA_SOURCES.json", metadata_data)
                     _zip_write(package, prefix + "ATTRIBUTION.txt", attribution_text.encode("utf-8"))
+            elif fmt == "dae":
+                from .collada import export_dae
+                file=stage / f"{content_id}.dae"
+                details=export_dae(model,file,progress=step)
             elif fmt == "obj":
                 file = stage / f"{content_id}.obj"
                 materials = metadata.get("scene", {}).get("surface_materials") if isinstance(metadata.get("scene"),dict) else None

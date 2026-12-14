@@ -3,7 +3,7 @@
 TrackWorm's code and examples use PolyForm Noncommercial 1.0.0.
 See `LICENSE` and `NOTICE` for the project terms and bundled data attribution.
 This directory contains the licenses for bundled Python, Tcl/Tk, NumPy, Pillow,
-the PyInstaller bootloader, Shapely, truststore, and Leaflet. The Mac package
+the PyInstaller bootloader, Shapely, truststore, Leaflet, and three.js. The Mac package
 uses system Cocoa, WebKit, and Accelerate frameworks.
 
 The Shapely wheel links to GEOS 3.13.1 dynamically. Its license is included with

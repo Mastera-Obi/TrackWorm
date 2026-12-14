@@ -29,6 +29,7 @@ from .scenery import GroundTriangles, build_guardrails, plant_trees, road_footpr
 from .selection import SelectionArea
 from .terrain_profile import TerrainProfile, compare_profile, portal_footprint, survey_points
 from .section_controls import RoadSectionHeight, locate_markers, validate_points
+from .bridge_assets import bridge_kit
 
 
 LAYER_HEIGHT = 4.5
@@ -45,8 +46,13 @@ class SceneSettings:
     side_blend: float = 32
     vegetation: bool = False
     guardrails: bool = False
+    bridge_assets: bool = True
+    terrain_grade: float = .26
     road_profile: str = "terrain"
     survey: tuple = ()
+    width_overrides: dict = field(default_factory=dict)
+    fit_survey: bool = False
+    roadside_kit: bool = False
     road_crown_pct: float = 0.
     road_offset: float = 0.
     drain_depth: float = 0.
@@ -68,13 +74,40 @@ class SceneSettings:
     road_markings: str = "auto"
     scenery_assets: str = "auto"
     asset_track: str = ""
+    mountain_bias: int = 0
+    tree_filter: str = "balanced"
+    tree_skip: tuple = ()
+    district: str = "auto"
+    zones: tuple = ()
+    district_density: int = 55
+    district_seed: int = 1
+    water: bool = True
+    corner_fit: str = "auto"
 
     def __post_init__(self):
+        from .districts import validate
+        validate(self)
+        if self.corner_fit not in ("gentle","auto","strong"):
+            raise ValueError("请选择弯道修整力度。")
+        if type(self.mountain_bias) is not int or self.mountain_bias not in (-1,0,1):
+            raise ValueError("山路估宽偏移应为 -1、0 或 1 米。")
+        if type(self.terrain_grade) not in (float,int) or not .06 <= self.terrain_grade <= .26:
+            raise ValueError("贴地道路的目标纵坡上限应为 6% 至 26%。")
+        if type(self.bridge_assets) is not bool:
+            raise ValueError("桥梁构件开关须为布尔值。")
         if type(self.vegetation) is not bool or type(self.guardrails) is not bool:
             raise ValueError("植被和护栏选项须为布尔值。")
         if self.road_profile not in ("terrain", "flat", "smooth", "legacy"):
             raise ValueError("请选择按真实地形建路、水平道路或平顺山路。")
         object.__setattr__(self, "survey", survey_points(self.survey))
+        if type(self.fit_survey) is not bool or type(self.roadside_kit) is not bool:
+            raise ValueError("实测修正和路侧资产须为开关值。")
+        if self.fit_survey and (len(self.survey)<4 or self.road_profile!="terrain"):
+            raise ValueError("实测修正需要贴地道路和至少 4 个实测点。")
+        if (not isinstance(self.width_overrides,dict) or len(self.width_overrides)>256 or
+            any(not isinstance(k,str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}",k) or
+                type(v) not in (int,float) or not 1.4<=v<=60 for k,v in self.width_overrides.items())):
+            raise ValueError("按路段校准支持 256 个道路 ID，宽度 1.4 至 60 米。")
         validate_points(self.layout_points)
         if self.session_type not in ("auto","practice","timed") or self.side_transition not in ("smooth","linear","steep"):
             raise ValueError("请选择可用的练习类型和边坡过渡方式。")
@@ -185,7 +218,7 @@ def network_sections(network, frame, extent, options, road_scope, progress=None,
                 run.append(frame.to_xz(point))
         if len(run) >= 2:
             groups.append(run)
-        width = resolve_width(way.tags, options, options.drive_width_min, near_houses=way.id in urban)
+        width = resolve_width(way.tags, options, options.drive_width_min, near_houses=way.id in urban,way_id=way.id)
         for group in groups:
             for line in lines(as_line(group).intersection(extent)):
                 section=RoadSection(way.id, line, width.metres, layer_of(way.tags), kind in MOTOR_CLASSES, width)
@@ -208,7 +241,7 @@ def route_sections(network, routes, frame, extent, options, progress=None, *, mi
             if end < len(route.way_ids) and route.way_ids[end] == current:
                 continue
             tags = way_tags.get(current, {})
-            width = resolve_width(tags, options, minimum, near_houses=current in urban)
+            width = resolve_width(tags, options, minimum, near_houses=current in urban,way_id=current)
             original = as_line(points[start:end+1])
             clip = original if extent.buffer(1e-7).covers(original) else original.intersection(extent)
             for line in lines(clip):
@@ -452,8 +485,10 @@ def material_mesh(shapes, height, name, material, progress=None):
             checkpoint(progress)
         size = max(1e-9, sqrt(sum(value * value for value in vector)))
         unit.append(tuple(axis / size for axis in vector))
+    # The repaired pavement spans a larger area than the fine aggregate swatch.
+    scale = 1/6.6 if material == "road_patched" else .25
     return Mesh(name, material, tuple(positions), tuple(faces), tuple(unit),
-                tuple((x * .25, z * .25) for x, _, z in positions))
+                tuple((x * scale, z * scale) for x, _, z in positions))
 
 
 class SceneGrid:
@@ -608,15 +643,25 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
             raise ValueError("所选范围没有符合当前筛选条件的 OSM 道路。")
 
     meshes, masks, profiles = [], {}, {}
+    trimmed = conflicts = 0
+    if settings.road_environment == "mountain" and settings.road_profile != "legacy" and 0 in layers:
+        from .road_corridor import fit_mountain_clearance
+        layers[0],trimmed,conflicts = fit_mountain_clearance(layers[0],settings.drive_width_min,progress)
     all_roads = [r for group in layers.values() for r in group]
     engineered = settings.road_profile != "legacy" and bool(all_roads)
     natural = settings.road_profile == "terrain" and bool(all_roads)
+    if settings.fit_survey and (not natural or 0 not in layers):
+        raise ValueError("实测修正需要选中地面道路。")
     if natural:
-        base_profile = (TerrainProfile(layers[0],surface,settings.road_step,progress=progress)
+        samples = [(*frame.to_xz(GeoPoint(lat,lon)),h) for lat,lon,h in settings.survey] if settings.fit_survey else []
+        base_profile = (TerrainProfile(layers[0],surface,settings.road_step,progress=progress,grade=settings.terrain_grade,
+                                       mountain=settings.road_environment=='mountain',samples=samples)
                         if 0 in layers else None)
     else:
         base_profile = BaseProfile(all_roads, surface, settings, progress) if engineered else None
+    from .deck_fit import Blend,regular_panels,inspect_mesh
     decks = {}
+    diagnostics = []
     if engineered:
         masks = layered_footprints(layers, extent, settings.road_step, progress)
     road_key, ground_key = ROAD_MATERIALS[settings.road_material], GROUND_MATERIALS[settings.ground_material]
@@ -627,7 +672,7 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
     if draw_paint:
         markings.read_network(network, all_roads, frame, layer_of, progress)
     road_end = 59 if terrain else 84
-    for i, (layer, sections) in enumerate(sorted(layers.items())):
+    for i, (layer, sections) in enumerate(sorted(layers.items(),key=lambda pair:(abs(pair[0]),pair[0]))):
         start, end = (16 + n / len(layers) * (road_end - 16) for n in (i, i + 1))
         step = progress_section(progress, start, end)
         update(step, 0, "正在生成道路轮廓")
@@ -637,35 +682,45 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
             polygons = [r.line.buffer(r.width / 2, quad_segs=4) for r in sections]
             mask = unary_union(polygons).intersection(extent).segmentize(settings.road_step)
         if natural:
-            curves = (TerrainProfile(sections,surface,settings.road_step,layer,all_roads,step)
+            curves = (TerrainProfile(sections,surface,settings.road_step,layer,all_roads,step,ground=base_profile)
                       if layer else base_profile)
         else:
             curves = (LayerProfile(base_profile, layer, sections, all_roads, settings, step) if engineered
                       else RoadHeights(sections, surface, settings, fitted, step))
+        if natural and curves.constant is None and not mask.is_empty:
+            curves=Blend(curves,sections,mask,settings.corner_fit)
         if engineered and (settings.road_crown_pct or settings.road_offset):
             curves = RoadSectionHeight(curves, sections, settings.road_crown_pct, settings.road_offset)
+        portals,portal=0,None
+        if layer and natural and 0 in decks:
+            from .deck_fit import join_portals
+            portals,portal=join_portals(curves,sections,layers[0],profiles[0],decks[0])
         profiles[layer] = curves
         if mask.is_empty:
             continue
         if engineered and curves.constant is None:
-            panels, mask = cross_sections(mask, sections, max(r.width for r in sections)*.75+2, settings.road_step, step)
-            def panel_cells():
-                for index, panel in enumerate(panels):
-                    if index % 64 == 0:
-                        update(step, 100*index/len(panels), "正在生成道路横断面")
-                    yield from road_cells(grid, panel)
-            shapes = panel_cells()
+            spacing=max(.85,min(3.,settings.road_step*.66),sqrt(mask.area/180000))
+            shapes=regular_panels(road_cells(grid,mask,step),spacing,step)
         else:
             shapes = road_cells(grid, mask, step)
         masks[layer] = mask
         mesh = material_mesh(shapes, curves.height, f"{road_prefix}_L{layer}", road_key, step)
         if mesh is not None:
+            from .deck_fit import fair_edges,bind_deck
+            shift=0.
+            if engineered and curves.constant is None:
+                mesh,shift=fair_edges(mesh,settings.corner_fit,step,settings.road_crown_pct,portal)
+                if natural and shift:bind_deck(curves,mesh)
+            diagnostics.append({**inspect_mesh(mesh,layer,frame),"adjustment_m":shift,"matched_portals":portals})
             decks[layer] = mesh
             meshes.append(mesh)
             if draw_paint:
                 update(step, 100, "正在绘制道路标线")
                 meshes.extend(markings.for_layer(sections, mesh, mask, layer, step))
 
+    from .districts import Districts
+    districts=Districts(settings,width_network or network,frame,extent,masks,progress)
+    roadside_counts = {}
     ground = None
     blend = settings.side_blend
     if terrain:
@@ -754,9 +809,16 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
                 ground_y = engineered_ground
         else:
             ground_shapes, ground_y = terrain_cells(grid,hole,terrain_progress), terrain_y
+        ground_shapes, ground_y=districts.shoreline(ground_shapes,ground_y,material_mesh,terrain_progress,meshes)
         ground = material_mesh(ground_shapes, ground_y, f"{ground_prefix}_TERRAIN", ground_key, terrain_progress)
         if ground is not None:
-            meshes.append(ground)
+            if settings.roadside_kit and 0 in masks:
+                from .landscape import split_slopes, furnish
+                meshes.extend(split_slopes(ground,progress))
+                items,roadside_counts = furnish(ground,masks,max(grid.dx,grid.dz),progress,districts.reserved.union(unary_union([g for _,g in districts.blocks]+[g for g,_ in districts.outlines])))
+                meshes.extend(items)
+            else:
+                meshes.append(ground)
     if not meshes:
         raise ValueError("当前范围未生成可导出的网格。")
 
@@ -764,15 +826,45 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
     distances = (0.0,)
     width = settings.road_width or 6.2
     datum = min(point[1] for mesh in meshes for point in mesh.positions)
+    bridge_counts = {}
+    extra_spans = []
+    if engineered and settings.bridge_assets:
+        update(progress, 84, "正在装配桥梁与跨路天桥")
+        included = {road.way_id for road in all_roads}
+        extra_spans = []
+        # Only resolve annotated crossings already present in the source data.
+        # A pedestrian bridge may be present even in a motor-only selection.
+        for way in context.ways:
+            if way.id in included or layer_of(way.tags) <= 0:
+                continue
+            kind = way.tags.get("highway")
+            if kind not in ROAD_CLASSES or any(p not in context.nodes for p in way.nodes):
+                continue
+            axis = as_line([frame.to_xz(context.nodes[p]) for p in way.nodes])
+            motor = kind in MOTOR_CLASSES
+            width = resolve_width(way.tags, settings, None).metres if motor else 2.7
+            for line in lines(axis.intersection(extent)):
+                if any(k < layer_of(way.tags) and line.intersects(mask) for k,mask in masks.items()):
+                    extra_spans.append(RoadSection(way.id,line,width,layer_of(way.tags),motor))
+        if extra_spans or any(k>0 for k in layers):
+            structures,bridge_counts = bridge_kit(layers,masks,profiles,ground,surface,extra_spans,
+                                                  settings.guardrails,progress)
+            meshes.extend(structures)
+    spans=unary_union([r.line.buffer(r.width/2) for r in extra_spans])
+    if ground and (districts.blocks or districts.outlines):
+        update(progress,84,"正在按分区布置建筑")
+        meshes.extend(districts.populate(ground,max(grid.dx,grid.dz),all_roads,spans,progress))
+    reserved=districts.reserved.union(spans)
+    forest_area=extent.difference(reserved.buffer(.6)) if not reserved.is_empty else extent
     tree_count, rail_length = 0, 0.0
     tree_instances = []
-    if settings.vegetation:
+    if settings.vegetation and forest_area.area>1:
         step = progress_section(progress, 84, 90)
         update(step, 0, "正在准备植被落点")
         tree_surface = GroundTriangles(ground, max(grid.dx, grid.dz), step).height if ground else surface
         vegetation_footprint = (road_footprint(m for m in meshes if is_road(m.material))
                                 if roads and settings.vegetation_density else None)
-        extras, tree_count = plant_trees(extent, masks, tree_surface, repr(bounds.as_tuple()), step,
+        extras, tree_count = plant_trees(forest_area, masks, tree_surface, repr(bounds.as_tuple()), step,
                                         density=settings.vegetation_density, distribution=settings.vegetation_distribution,
                                         instances=tree_instances, footprint=vegetation_footprint)
         meshes.extend(extras)
@@ -846,15 +938,20 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
         "mesh_faces": sum(len(mesh.triangles) for mesh in shifted),
         "route_lengths_m": [route.length_m for route in routes],
         "vegetation_count": tree_count, "guardrail_length_m": rail_length,
+        "deck_audit":diagnostics,"districts":districts.stats,
+        "no_plant":reserved.__geo_interface__ if not reserved.is_empty else None,
+        "bridge_assets": bridge_counts, "roadside_assets":roadside_counts,
         "vegetation_density": settings.vegetation_density if settings.vegetation else 0,
         "vegetation_distribution": settings.vegetation_distribution, "plant_instances": tree_instances,
         "road_profile": settings.road_profile if roads else None,
         "road_markings": markings.stats,
         "bend_rounding": "lane-constrained-curvature-transition" if engineered else None,
-        "vertical_transition_radius_m":18. if natural else None,
+        "vertical_transition_radius_m":base_profile.transition_radius_m if natural and base_profile is not None else (18. if natural else None),
+        "terrain_grade_target":settings.terrain_grade if natural else None,
         "road_level_m": base_profile.level if base_profile is not None and base_profile.flat else None,
         "elevation_comparison": compare_profile(center,distances,decks,surface,frame,settings.survey,
                                                settings.road_step,progress),
+        "vertical_fit":getattr(base_profile,"fit",None),
         "dem_impulse_repairs": getattr(base_profile, "repairs", 0),
         "session_type":settings.session_type,
         "layout_points":locate_markers(settings.layout_points,all_roads,decks,frame,datum,progress),
@@ -898,6 +995,11 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
             evidence = {"width_source": decision.source, "base_width_m": decision.base,
                         "width_factor": decision.factor, "minimum_applied": decision.minimum_applied,
                         "design_lanes": decision.lanes, "width_environment": decision.environment}
+            if decision.paved_margin:
+                evidence["paved_margin_m"] = decision.paved_margin
+                evidence["width_reference"] = "mountain_standard"
+            if decision.clearance_trim:
+                evidence["clearance_trim_m"] = decision.clearance_trim
             if decision.anchors:
                 evidence["width_anchor_osm_way_ids"]=list(decision.anchors)
             width_sources[decision.source] += 1
@@ -914,9 +1016,13 @@ def build_scene(bounds: Bounds, elevation, *, network=None, routes=(), mode="are
         measured_roads[road.layer].append(road.line)
     details["network_length_m"] = round(sum(unary_union(axes).length for axes in measured_roads.values()),2)
     if features:
-        details["road_widths"] = {"sources": dict(width_sources), "compensated_sections": compensated,
+        details["road_widths"] = {"sources": dict(width_sources), "trimmed": trimmed, "tight_zones": conflicts, "compensated_sections": compensated,
                                   "factors": sorted(width_factors), "minimum_applied_sections": floored,
                                   "environment": settings.road_environment}
+    details["width_sections"] = [
+        {k:f["properties"][k] for k in ("osm_way_id","name","highway","width_m","width_source","paved_margin_m","clearance_trim_m") if k in f["properties"]}
+        for f in features
+    ]
     details["road_network"] = {"type":"FeatureCollection", "features":features}
     update(progress, 100, "场景建模完成")
     return model, details

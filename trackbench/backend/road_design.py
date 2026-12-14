@@ -25,6 +25,8 @@ class RoadWidth:
     lanes: int | None = None
     environment: str | None = None
     anchors: tuple[str, ...] = ()
+    paved_margin: float = 0.
+    clearance_trim: float = 0.
 
 
 def tagged_metres(value):
@@ -150,7 +152,7 @@ def _assumed_lanes(kind, environment, single):
     return 1 if single else 2
 
 
-def resolve_width(tags, settings, minimum=None, *, near_houses=False, neighbor_lanes=None):
+def resolve_width(tags, settings, minimum=None, *, near_houses=False, neighbor_lanes=None, way_id=None):
     kind = tags.get("highway", "road")
     tagged = tagged_metres(tags.get("width:carriageway")) or tagged_metres(tags.get("width"))
     if kind not in MOTOR_CLASSES:
@@ -158,11 +160,30 @@ def resolve_width(tags, settings, minimum=None, *, near_houses=False, neighbor_l
         return RoadWidth(metres, "osm_width" if tagged else "road_class", metres)
     env = _environment(tags, settings.road_environment, near_houses)
     lanes = lane_count(tags)
+    if way_id is not None and str(way_id) in settings.width_overrides:
+        measured = settings.width_overrides[str(way_id)]
+        return RoadWidth(measured,"manual_section",measured,lanes=lanes,environment=env)
     if settings.road_width is not None:
         return RoadWidth(settings.road_width, "manual", settings.road_width, lanes=lanes, environment=env)
     width_source = str(tags.get("source:width") or tags.get("width:source") or "").lower()
     labelled_estimate = tagged is not None and width_source in {"estimated", "estimate", "estimation", "guess"}
     lane_widths = _lane_widths(tags, lanes)
+    # Kerb-to-kerb width can include parallel parking and cycle lanes.
+    # Only subtract explicitly measured strips, never assumed dimensions.
+    shared_edges = []
+    for key, edge_kind in (("parking","lane"),("cycleway","lane")):
+        for side in ("left","right"):
+            prefix = key+":"+side if key+":"+side in tags else key+":both"
+            if tags.get(prefix)==edge_kind:
+                shared_edges.append(tagged_metres(tags.get(prefix+":width")))
+    if tagged and shared_edges and not labelled_estimate and not tags.get("width:carriageway"):
+        if lane_widths and lane_widths[0] <= tagged:
+            tagged = None
+        elif all(shared_edges):
+            remainder = round(tagged-sum(shared_edges),3)
+            if remainder >= max(2.5,2.35*(lanes or 1)):
+                return RoadWidth(max(minimum or 0.,remainder),"osm_moving_lanes",remainder,1.,
+                                 remainder<(minimum or 0.),lanes,env)
     if (tagged is not None and not labelled_estimate) or lane_widths is not None:
         if tagged is not None and not labelled_estimate:
             base, source = tagged, "osm_width"
@@ -172,6 +193,7 @@ def resolve_width(tags, settings, minimum=None, *, near_houses=False, neighbor_l
         floor_m = minimum or 0.
         return RoadWidth(max(floor_m, base), source, base, 1., base < floor_m, lanes, env)
 
+    margin = 0.
     base = tagged if labelled_estimate else tagged_metres(tags.get("est_width"))
     if base is not None:
         source = "osm_estimate"
@@ -187,7 +209,19 @@ def resolve_width(tags, settings, minimum=None, *, near_houses=False, neighbor_l
         multilane = observed_lanes is not None and observed_lanes >= (2 if single else 3)
         major_carriageway = kind == "motorway" or (kind in MAJOR and (multilane or kind == "trunk" and single))
         if env == "mountain":
-            lane_m, allowance = 3.0, .45
+            # Local V25 reference: 7 m between edge lines plus 0.70 m
+            # of paved run-out per side. Connectors are a separate family.
+            lane_m = 3.5
+            if lanes == 1:
+                connector = kind in NARROW or kind.endswith("_link") or kind in LOCAL
+                target = 6.5 if connector else 7.
+                margin = .35 if connector else .50
+            else:
+                margin = .70
+                target = lanes * lane_m + 2 * margin
+            allowance = target + settings.mountain_bias - lanes * lane_m
+            if settings.width_compensation is not None:
+                margin = 0.
         elif env == "urban" or major_carriageway:
             mixed = kind in MAJOR or kind == "tertiary" or tags.get("bus") in {"yes","designated"}
             # Posted speed is a proxy for design conditions, not a surveyed design speed.
@@ -203,4 +237,4 @@ def resolve_width(tags, settings, minimum=None, *, near_houses=False, neighbor_l
     scaled = round(base*factor if factor is not None else base+allowance, 3)
     floor_m = minimum if minimum is not None else (0. if source == "osm_estimate" else (3.5 if lanes == 1 else 6.))
     return RoadWidth(max(floor_m, scaled), source, base, round(scaled/base, 5),
-                     scaled < floor_m, lanes, env)
+                     scaled < floor_m, lanes, env, paved_margin=margin)

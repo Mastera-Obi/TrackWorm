@@ -21,11 +21,15 @@ TEXT_TYPES = {".md", ".txt", ".json", ".geojson", ".csv"}
 ARTIFACTS = {"artifacts/metadata.json": "metadata", "artifacts/attribution.txt": "attribution"}
 SCENE_FIELDS = ("road_profile", "road_material", "ground_material", "vegetation_count",
                 "vegetation_density", "vegetation_distribution", "drive_mode", "network_length_m",
-                "route_lengths_m", "drive_width_min", "mesh_faces", "mode", "cross_section", "session_type")
+                "route_lengths_m", "drive_width_min_m", "road_widths", "driving_width_range_m", "bridge_assets",
+                "roadside_assets", "districts", "deck_audit", "vertical_fit", "terrain_grade_target", "mesh_faces", "mode", "cross_section", "session_type")
 
 
 def _scene_summary(scene):
     result = {k: v for k, v in scene.items() if k in SCENE_FIELDS}
+    sections = scene.get("width_sections") or []
+    if sections:
+        result["width_examples"] = sections[:20]
     comparison = scene.get("elevation_comparison")
     if comparison:
         result["elevation_comparison"] = {
@@ -194,6 +198,10 @@ class Assistant:
         instruction = _text(body["instruction"], "操作要求", 4000)
         project = self.library.writable(body["project_id"]) if body.get("project_id") else None
         recipe = body.get("recipe") or (project or {}).get("request") or {}
+        survey = None
+        if isinstance(recipe,dict) and isinstance(recipe.get("settings"),dict):
+            recipe = {**recipe,"settings":dict(recipe["settings"])}
+            survey = recipe["settings"].pop("survey",None)
         if not isinstance(recipe, dict) or len(json.dumps(recipe)) > 32000:
             raise ValueError("当前建模配方无效。")
         selected = body.get("files", [])
@@ -209,6 +217,8 @@ class Assistant:
             "recipe": {k: v for k, v in recipe.items() if k not in ("revision_token", "project_id")},
             "selected_file_data": excerpts,
         }
+        if survey:
+            context["local_observations"] = {"count":len(survey),"retained_locally":True}
         if project:
             context["scene"] = _scene_summary(project["scene"])
             context["outputs"] = [f["name"] for f in project["files"]]
@@ -249,6 +259,13 @@ class Assistant:
             len(writes) < len(actions) and actions[-1]["type"] == "write_file"
         ):
             raise ValueError("同一方案可写多个文件，并在最后保存草稿、构建或重铺植被一次。")
+        if survey:
+            recipe["settings"]["survey"] = survey
+            for action in actions:
+                if action["type"] in ("build","save_draft") and isinstance(action.get("recipe"),dict):
+                    settings = action["recipe"].setdefault("settings",{})
+                    if isinstance(settings,dict):
+                        settings["survey"] = survey
         stamps = [self._validate(a, project) for a in actions]
         if len({a["path"].casefold() for a in writes}) != len(writes):
             raise ValueError("同一方案不能重复写入同一个文件。")
@@ -392,7 +409,7 @@ def handle(handler, path, query, writing):
         else:
             raise RequestError(405, "请提交这项操作。")
     else:
-        body = handler._json_body(192 * 1024)
+        body = handler._json_body(1024 * 1024)
         if path == "/api/preferences":
             value = ai.preferences.set(_fields(body, ("mode", "theme")))
         elif path == "/api/recipe/validate":

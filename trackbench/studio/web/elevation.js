@@ -1,25 +1,53 @@
 const modes = {
-  terrain:'沿道路中心线读取地形海拔，保留爬升和下降。桥面与洞内高度按两端估算。',
-  smooth:'沿路线平滑并限制纵坡，适合简化起伏。',
-  flat:'普通地面道路统一到一个海拔，适合水平练习场地。',
+  terrain:'保留山路的长坡，抚平突然出现的坑和尖峰。',
+  smooth:'坡道更缓，部分小坡会变平。想保留山路起伏，选「跟随山势」。',
+  flat:'全程平地会去掉普通道路的上下坡。想保留山路起伏，请选「跟随山势」。',
   legacy:'此工程使用旧版高程算法。'
 };
 
 export function elevationControls(el) {
   const profile=el('road-profile'), file=el('survey-file'), clear=el('survey-clear');
-  let observations=[];
+  const fit=el('fit-survey');
+  let observations=[],detail='',revision=0;
   function paint() {
+    el('terrain-limit').hidden=profile.value!=='terrain';
+    const limit=el('terrain-grade').value;
+    const grade=Number(limit);
+    const tendency=grade<11?'舒缓':grade<18?'均衡':grade<23?'起伏明显':'尽量保留';
+    el('terrain-grade-value').textContent=tendency;
+    el('terrain-grade').setAttribute('aria-valuetext',tendency+'，每百米最多升降约 '+limit+' 米');
+    const path=f=>'M4 69 C54 69 71 '+(69-58*f)+' 124 '+(69-58*f)+' S204 '+(69-14*f)+' 228 '+(69-14*f)+' S267 '+(69-46*f)+' 296 '+(69-46*f);
+    const fraction=1-Math.pow((26-grade)/26,1.45);
+    el('hill-ref').setAttribute('d',path(1));el('hill-road').setAttribute('d',path(fraction));
+    el('hill-car').setAttribute('cx',124);el('hill-car').setAttribute('cy',69-58*fraction);
+    el('terrain-grade-note').textContent='示意图里，虚线是山势，蓝线是道路。每水平走 100 米，目标最多升降 '+limit+' 米。桥梁和隧道单独计算。';
     el('road-profile-hint').textContent=modes[profile.value]||'';
     for(const id of ['smoothing','max-grade']) el(id).disabled=profile.value!=='smooth';
     clear.hidden=!observations.length;
-    el('survey-hint').textContent=observations.length?'已载入 '+observations.length+' 个实测点，构建后与路面剖面对照。':'可选 GPX 或 CSV，CSV 每行为纬度、经度、海拔米。';
+    fit.disabled=!observations.length||profile.value!=='terrain';
+    el('survey-hint').textContent=observations.length?'已载入 '+observations.length+' 个点。'+detail:'RoadLog ZIP 最大 64 MiB。CSV 可按纬度、经度、海拔米排列。';
   }
   profile.addEventListener('change',paint);
-  clear.onclick=()=>{observations=[];file.value='';paint();};
+  el('terrain-grade').addEventListener('input',paint);
+  clear.onclick=()=>{revision++;detail='';fit.checked=false;observations=[];file.value='';paint();};
   file.onchange=async()=>{
     const input=file.files[0];
     if(!input)return;
+    const ticket=++revision;
+    observations=[];detail='';fit.checked=false;paint();
+    el('survey-hint').textContent='正在本机解析采集记录…';
     try{
+      const named=/\.(zip|log)$/i.test(input.name)||(/\.csv$/i.test(input.name)&&/lat_deg|lat,lon,alt,|latitude,longitude,altitude,/i.test(await input.slice(0,512).text()));
+      if(named){
+        if(input.size>64*1024*1024)throw Error('采集包不能超过 64 MiB。');
+        const response=await fetch('/api/roadlog',{method:'POST',body:input});
+        const result=await response.json();
+        if(ticket!==revision)return;
+        if(!response.ok)throw Error(result.error||'请检查日志格式。');
+        observations=result.points;
+        detail='定位 '+result.fixes+' 点 · 气压融合 '+result.barometer+' 点 · IMU '+result.imu_seconds+' 秒';
+        paint();return;
+      }
       if(input.size>8*1024*1024)throw Error('请选择 8 MiB 以内的轨迹文件。');
       const content=await input.text();
       let rows;
@@ -38,11 +66,12 @@ export function elevationControls(el) {
       if(!rows.length||rows.some(r=>r.length!==3||!r.every(Number.isFinite)||Math.abs(r[0])>90||Math.abs(r[1])>180||r[2]<-500||r[2]>9000))
         throw Error('请提供有效的纬度、经度和海拔（米）。');
       if(rows.length>5000)rows=Array.from({length:5000},(_,i)=>rows[Math.round(i*(rows.length-1)/4999)]);
+      if(ticket!==revision)return;
       observations=rows;paint();
-    }catch(error){el('survey-hint').textContent=error.message;file.value='';}
+    }catch(error){if(ticket!==revision)return;el('survey-hint').textContent=error.message;file.value='';}
   };
   paint();
-  return {read:()=>observations,restore(rows){observations=Array.isArray(rows)?rows:[];file.value='';paint();}};
+  return {read:()=>observations,restore(rows){revision++;detail='';observations=Array.isArray(rows)?rows:[];file.value='';paint();}};
 }
 
 const svgNamespace='http://www.w3.org/2000/svg';
@@ -107,6 +136,35 @@ export function drawElevation(job,el) {
   const start=rows[0]?.[0],end=rows.at(-1)?.[0],length=end-start;
   panel.hidden=rows.length<2 || !(length>0);
   if(panel.hidden)return;
+  const review=el('slope-review');
+  review.replaceChildren();
+  review.hidden=!cmp;
+  if(cmp){
+    let peak=0, steepest=0, missing=0;
+    rows.forEach(([s,,height],i)=>{
+      if(!Number.isFinite(height)){missing++;return;}
+      if(!i || !Number.isFinite(rows[i-1][2]) || s<=rows[i-1][0])return;
+      const grade=Math.abs(height-rows[i-1][2])*100/(s-rows[i-1][0]);
+      if(grade>peak){peak=grade;steepest=i;}
+    });
+    const seek=document.createElement('button');
+    seek.className='text-btn';
+    seek.textContent='定位最陡段 · '+peak.toFixed(1)+'%';
+    seek.onclick=()=>{read(steepest);plot.focus();};
+    const note=document.createElement('span');
+    note.textContent=missing?'有 '+missing+' 个采样点未命中路面，请检查接缝':'已采样 '+rows.length+' 处路面';
+    const pairs=rows.filter(r=>Number.isFinite(r[1])&&Number.isFinite(r[2]));
+    if(pairs.length>2){
+      const span=key=>{let lo=Infinity,hi=-Infinity;for(const p of pairs){lo=Math.min(lo,p[key]);hi=Math.max(hi,p[key]);}return hi-lo;};
+      const raw=span(1),built=span(2);
+      const report=document.createElement('span');
+      report.textContent='地形高差 '+raw.toFixed(1)+' 米 · 路面高差 '+built.toFixed(1)+' 米';
+      if(raw>4&&built<raw*.4)report.textContent+=' · 起伏明显减小，可检查平地选项、坡度偏好和高程数据。';
+      review.append(report);
+    }
+    review.append(note);
+    if(missing<rows.length)review.append(seek);
+  }
   const relative=!cmp && job.profile_reference==='relative';
   const survey=(cmp ? (cmp.survey||[]) : (!relative && job.scene?.source_elevation_profile_m || []))
     .filter(row=>Number.isFinite(row?.[1]) && row[0]>=start && row[0]<=end);

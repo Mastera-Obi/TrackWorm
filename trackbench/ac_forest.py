@@ -3,6 +3,7 @@
 from collections import OrderedDict, defaultdict
 from dataclasses import replace
 import math
+import hashlib
 from pathlib import Path
 import re
 from threading import Lock
@@ -21,6 +22,7 @@ from .materials import LOCAL_TREE_MATERIALS, is_road
 
 _FOLIAGE=re.compile(r"tree|bark|trunk|leav|branch|pine|birch|bush|arbust|alber|cedar|crown|foliage|shrub",re.I)
 _EXCLUDE=re.compile(r"shadow|treeline|treesline|skybox|backdrop|horizon|collision|terrain|ground",re.I)
+_POT=re.compile(r"vase|flower.?pot|planter|potted|bonsai|vaso|fioriera|盆栽|花盆|(?:^|[_. -])pot(?:$|[_. -])",re.I)
 _SUB=re.compile(r"[_.$-]sub[._-]?\d+$",re.I)
 _MANUAL=(("TW_PLANT_CROWNS","TW_PLANT_STEMS"),("TW_PLANT_PHOTO_CROWNS","TW_PLANT_PHOTO_STEMS"))
 _BANK_CACHE=OrderedDict()
@@ -56,10 +58,16 @@ def _component_trees(v,faces):
         lo,hi=points.min(axis=0),points.max(axis=0)
         if .5<hi[1]-lo[1]<35 and max((hi-lo)[[0,2]])<24:
             cards.append((ids,(lo+hi)*.5,hi[1]-lo[1]))
+    # Neighbouring crossed cards share a centre. Avoid a quadratic scan of
+    # road-sized forest batches; tall cards may be up to 3.33 m apart.
+    bins=defaultdict(list)
+    for j,(_,c,h) in enumerate(cards):bins[math.floor(c[0]/4),math.floor(c[2]/4)].append(j)
     used=set()
     for i,(ids,c,h) in enumerate(cards):
         if i in used:continue
-        nearby=[j for j,(_,other,height) in enumerate(cards) if j not in used and abs(height-h)<.31*h and
+        bx,bz=math.floor(c[0]/4),math.floor(c[2]/4)
+        local=(j for dx in (-1,0,1) for dz in (-1,0,1) for j in bins.get((bx+dx,bz+dz),()))
+        nearby=[j for j in local for _,other,height in (cards[j],) if j not in used and abs(height-h)<.31*h and
                 abs(other[1]-c[1])<h*.18 and np.linalg.norm((other-c)[[0,2]])<max(.38,.095*h)]
         selection=sum((cards[j][0] for j in nearby),[])
         if len(selection)<4 or len(selection)>1500:continue
@@ -70,53 +78,65 @@ def _component_trees(v,faces):
             yield v[ix],reverse.reshape(-1,3)
 
 
-def _candidates(doc,progress):
+def _candidates(doc,progress,excluded=None):
+    """Sample each material family before filling remaining slots by merit."""
     groups=defaultdict(list)
     for m in doc.meshes:
         mat=doc.materials[m.material_id]
-        label=m.name+" "+mat.name+" "+mat.shader
-        if not (m.visible and m.renderable and m.active and _FOLIAGE.search(label) and not _EXCLUDE.search(label)
+        label=" ".join([m.name,mat.name,mat.shader,mat.textures.get("txDiffuse","")])
+        if not (m.visible and m.renderable and m.active and _FOLIAGE.search(label)
                 and mat.textures.get("txDiffuse") and m.index_count>=9):continue
-        root=_SUB.sub("",m.name)
-        groups[(m.parent,root)].append(m)
-    def order(group):
-        nodes=group[1]
-        return (not (len(nodes)>1 and any("bark" in doc.materials[m.material_id].name.lower()
-                                            for m in nodes)),sum(m.index_count for m in nodes))
-    detailed,low,batches=[],[],[]
-    seen=set()
-    for (_,name),nodes in sorted(groups.items(),key=order):
-        checkpoint(progress)
-        total=sum(m.index_count//3 for m in nodes)
-        if total>2200:
-            if len(nodes)==1:batches.append(nodes[0])
+        if _POT.search(label) or _EXCLUDE.search(label):
+            if excluded is not None:
+                excluded[mat.name]="盆器或装饰植物" if _POT.search(label) else "背景、阴影或整片树林"
             continue
-        if len(detailed)>=3 and len(low)>=2:break
-        mats=tuple(m.material_id for m in nodes)
-        sig=(total,mats)
-        if sig in seen:continue
-        parts=[(m,*doc.geometry(m)) for m in nodes]
+        groups[(m.parent,_SUB.sub("",m.name))].append(m)
+    buckets=defaultdict(dict)
+    batches=defaultdict(list)
+    def consider(name,parts):
         points=np.concatenate([v[:,:3] for _,v,_ in parts])
         bounds=_shape(points)
-        if bounds is None:
-            if len(nodes)==1:batches.append(nodes[0])
-            continue
+        if bounds is None:return False
+        dims=bounds[1]-bounds[0]
+        h=float(dims[1]);ratio=float(max(dims[0],dims[2])/h)
+        if h<2.8 or ratio>1.85 or ratio<.18:return False
+        # UV islands distinguish trees in one atlas. Offset by whole repeats
+        # is irrelevant; use tile centre and extent, never world position.
+        key=[]
+        for m,v,_ in parts:
+            uv=v[:,6:8].astype(float)
+            if not np.isfinite(uv).all():return False
+            key.append((m.material_id,*np.rint(((uv.max(0)+uv.min(0))*.5%1)*64).astype(int)%64,
+                        *np.rint(np.ptp(uv,axis=0)*64).astype(int)))
+        cost=sum(len(f) for _,_,f in parts)
+        if cost>100:key.append(cost)
+        score=round(42+14*(len(parts)>1)+13*(cost>=8)+15*(h>=4.2)+10*(.3<=ratio<=1.45)
+                    +10*any(re.search("tree|pine|alber|cedar|palm",doc.materials[m.material_id].name,re.I) for m,_,_ in parts))
+        family=buckets[tuple(m.material_id for m,_,_ in parts)]
+        old=family.get(tuple(key))
+        if not old or score>old[0]:family[tuple(key)]=(score,name,parts,tuple(key))
+        return True
+    for i,((_,name),nodes) in enumerate(groups.items()):
+        if i%64==0:checkpoint(progress)
         if not any("tree" in doc.materials[m.material_id].shader.lower() or doc.materials[m.material_id].alpha_test or
                    re.search("leav|foliage|bush",doc.materials[m.material_id].name,re.I) for m in nodes):continue
-        seen.add(sig)
-        row=(name,parts)
-        if total<=100:
-            if len(low)<2:low.append(row)
-        elif len(detailed)<3:detailed.append(row)
-    if not low:
-        for m in sorted(batches,key=lambda m:m.index_count)[:10]:
+        if sum(m.index_count for m in nodes)<=6600 and consider(name,[(m,*doc.geometry(m)) for m in nodes]):continue
+        if len(nodes)==1:batches[nodes[0].material_id].append(nodes[0])
+    for mid,group in batches.items():
+        # Bound work on very large race tracks; sample across the whole file.
+        group.sort(key=lambda m:m.index_count)
+        for j in np.linspace(0,len(group)-1,min(8,len(group)),dtype=int):
             checkpoint(progress)
+            m=group[j]
             v,f=doc.geometry(m)
             for i,(vertices,faces) in enumerate(_component_trees(v,f)):
-                if 4<=len(faces)<=100:
-                    low.append((m.name+" #"+str(i+1),[(m,vertices,faces)]));break
-            if low:break
-    return detailed+low
+                if i%32==0:checkpoint(progress)
+                if len(faces)<=180:consider(m.name+" #"+str(i+1),[(m,vertices,faces)])
+                if i>=95:break
+            if len(buckets[(mid,)])>=16:break
+    rows=[sorted(v.values(),key=lambda a:-a[0]) for v in buckets.values()]
+    rows.sort(key=lambda x:-(x[0][0] if x else 0))
+    return [bucket[i] for i in range(12) for bucket in rows if i<len(bucket)][:12]
 
 
 def _files(ac_root,track):
@@ -130,7 +150,7 @@ def _files(ac_root,track):
 
 def _texture(doc,mat):
     name=mat.textures["txDiffuse"]
-    diffuse=normalized_png(doc.texture_bytes(name))
+    diffuse=normalized_png(doc.texture_bytes(name),limit=1024)
     source=f"{doc.path.parent.name}/{doc.path.name} · {mat.name} · {name}"
     record={"source":source,"diffuse":diffuse,
             "alpha_test":bool(mat.alpha_test or mat.blend or re.search(r"ksTree|ksGrass|PerPixelAT",mat.shader,re.I)),
@@ -170,7 +190,7 @@ def _distant_copy(tree):
 
 def _bank(doc,candidates,progress):
     slots={};materials={};trees=[]
-    for name,parts in candidates:
+    for score,name,parts,key in candidates:
         checkpoint(progress)
         points=np.concatenate([v[:,:3] for _,v,_ in parts])
         bounds=_shape(points)
@@ -202,9 +222,12 @@ def _bank(doc,candidates,progress):
                            "triangles":faces.tolist()})
         if len(meshes)!=len(parts):continue
         total=sum(len(x["triangles"]) for x in meshes)
-        trees.append({"name":name,"cost":total,"radius_height":round(radius/height,4),"meshes":meshes})
+        signature=hashlib.sha256(repr((doc.path.name,name,key)).encode()).hexdigest()[:16]
+        kind="立体乔木" if len(parts)>1 or total>100 else "交叉树片"
+        trees.append({"name":name,"cost":total,"height_m":round(height,2),"kind":kind,"score":min(score,100),
+                      "file":doc.path.name,"id":signature,"family":doc.materials[parts[-1][0].material_id].name,"radius_height":round(radius/height,4),"meshes":meshes})
     if not trees:raise ValueError("这个赛道没有可独立提取的立体树。")
-    if all(t["cost"]>105 for t in trees):
+    if len(trees)<12 and all(t["cost"]>105 for t in trees):
         distant=_distant_copy(min(trees,key=lambda t:t["cost"]))
         if distant:trees.append(distant)
     from .ac_tree_preview import tree_thumbnail
@@ -214,28 +237,69 @@ def _bank(doc,candidates,progress):
     return {"forest":{"track":doc.path.parent.name,"file":doc.path.name,"templates":trees},"materials":materials}
 
 
-def _read_bank(ac_root,track,progress=None):
+def _read_bank(ac_root,track,progress=None,*,level="balanced",skip=()):
+    excluded={};banks=[];visited=0
     for path in _files(ac_root,track):
         checkpoint(progress)
+        if visited>=48:break
+        visited+=1
         try:
             stat=path.stat()
             key=(str(path),stat.st_mtime_ns,stat.st_size)
             with _BANK_LOCK:
-                bank=_BANK_CACHE.get(key)
-            if bank is None:
-                doc=read_kn5(path);rows=_candidates(doc,progress)
-                bank=_bank(doc,rows,progress) if rows else {}
+                item=_BANK_CACHE.get(key)
+            if item is None:
+                reasons={}
+                doc=read_kn5(path);rows=_candidates(doc,progress,reasons)
+                item=(_bank(doc,rows,progress) if rows else {},reasons)
                 with _BANK_LOCK:
-                    _BANK_CACHE[key]=bank
-                    if len(_BANK_CACHE)>24:_BANK_CACHE.popitem(last=False)
-            if bank:return bank
+                    _BANK_CACHE[key]=item
+                    if len(_BANK_CACHE)>16:_BANK_CACHE.popitem(last=False)
+            bank,reasons=item
+            excluded.update(reasons)
+            if bank:
+                banks.append(bank)
+                if not track or len(banks)>=5:break
         except (OSError,ValueError,IndexError,OverflowError):continue
-    return {}
+    if not banks:return {}
+    selected=[];slots={};materials={};seen=set()
+    threshold={"strict":90,"balanced":78,"explore":60}[level]
+    for i in range(12):
+        for idx,bank in enumerate(banks):
+            forest=bank["forest"]
+            if len(forest["templates"])<=i or len(selected)>=12:continue
+            t=forest["templates"][i]
+            if t["score"]<threshold:continue
+            keys=[(idx,m["material"]) for m in t["meshes"]]
+            if len(set(keys)|set(slots))>len(LOCAL_TREE_MATERIALS):continue
+            # Repeated source atlases can be split across several KN5s.
+            sig=tuple((hashlib.sha256(bank["materials"][m["material"]]["diffuse"].encode()).digest()[:10],
+                       tuple(np.rint(np.ptp(m["uvs"],axis=0)*64)),tuple(np.rint(np.mean([np.max(m["uvs"],axis=0),np.min(m["uvs"],axis=0)],axis=0)*64)%64))
+                      for m in t["meshes"])+(t["cost"] if t["cost"]>100 or t["name"].endswith(" · LOD") else 0,)
+            if sig in seen:continue
+            seen.add(sig)
+            for key in keys:
+                if key not in slots:
+                    slot=LOCAL_TREE_MATERIALS[len(slots)]
+                    slots[key]=slot;materials[slot]=bank["materials"][key[1]]
+            selected.append({**t,"meshes":[{**m,"material":slots[k]} for m,k in zip(t["meshes"],keys)]})
+    selected=[t for t in selected if t["id"] not in skip]
+    if not selected:return {}
+    used={m["material"] for t in selected for m in t["meshes"]}
+    materials={k:v for k,v in materials.items() if k in used}
+    return {"forest":{"templates":selected,"track":banks[0]["forest"]["track"],
+            "file":selected[0]["file"],"excluded":dict(list(excluded.items())[:15]),"scanned":visited},"materials":materials}
+
+
+def tree_catalog(root,track,level):
+    forest=_read_bank(root,track,level=level).get("forest",{})
+    return {"trees":[{k:v for k,v in t.items() if k!="meshes"} for t in forest.get("templates",[]) if not t["name"].endswith(" · LOD")],
+            "excluded":forest.get("excluded",{}),"scanned":forest.get("scanned",0)}
 
 
 def list_tree_assets(ac_root,track=None):
     forest=_read_bank(ac_root,track).get("forest",{})
-    return [{"track":forest["track"],"file":forest["file"],"name":t["name"],"triangles":t["cost"],
+    return [{"track":forest["track"],"file":t["file"],"name":t["name"],"triangles":t["cost"],
              "materials":len(t["meshes"])} for t in forest.get("templates",())]
 
 
@@ -245,7 +309,7 @@ def load_tree_asset(ac_root,selection):
 
 
 def validate_forest(forest,materials):
-    if not isinstance(forest,dict) or not isinstance(forest.get("templates"),list) or not 1<=len(forest["templates"])<=8:
+    if not isinstance(forest,dict) or not isinstance(forest.get("templates"),list) or not 1<=len(forest["templates"])<=12:
         raise ValueError("工程中的本地树模型无效。")
     species=forest.get("species",[])
     if not isinstance(species,list) or len(species)>30_000 or any(s not in LEAF_FAMILIES for s in species):
@@ -285,7 +349,7 @@ def apply_local_scenery(model,scene,ac_root,settings,progress=None):
     summary={"mode":"local" if road.get("mode")=="local_ac" else "bundled","road":road}
     if not settings.vegetation or not scene.get("vegetation_count"):return model,summary
     update(progress,48,"正在读取本机赛道树模型")
-    bank=_read_bank(ac_root,getattr(settings,"asset_track","") or None,progress)
+    bank=_read_bank(ac_root,getattr(settings,"asset_track","") or None,progress,level=settings.tree_filter,skip=settings.tree_skip)
     if not bank:
         summary["trees"]={"mode":"bundled","reason":"在所选范围未找到可独立识别的立体树网格和内嵌纹理。"}
         return model,summary
@@ -293,7 +357,7 @@ def apply_local_scenery(model,scene,ac_root,settings,progress=None):
     summary["mode"]="local"
     forest=bank["forest"]
     summary["trees"]={"mode":"local","track":forest["track"],"file":forest["file"],
-                      "models":[{"name":t["name"],"triangles":t["cost"],"materials":len(t["meshes"])} for t in forest["templates"]]}
+                      "models":[{"name":t["name"],"triangles":t["cost"],"materials":len(t["meshes"]),"file":t["file"],"kind":t["kind"],"height_m":t["height_m"]} for t in forest["templates"]]}
     update(progress,100,"本机树模型与材质已嵌入工程")
     return model,summary
 
@@ -341,7 +405,11 @@ def render_meshes(model,progress=None):
         if not choice:continue
         seed=abs(round(root[0]*19)+round(root[2]*37)*167)
         species=bank.get("species",())
-        tree=specimen_template(species[i],templates) if i in detailed and i<len(species) else choice[seed%len(choice)]
+        # Rotate comparable specimens by position; avoid stretching a broad
+        # low shrub into a narrow, mature roadside tree.
+        preferred=[t for t in choice if .42<=(t["radius_height"]*height/max(.1,radius))<=2.4]
+        pool=preferred or choice
+        tree=specimen_template(species[i],templates) if hand and i<len(species) else pool[seed%len(pool)]
         theta=seed*2.39996323
         c,s=math.cos(theta),math.sin(theta);rotation=np.array(((c,0,s),(0,1,0),(-s,0,c)))
         scale=np.array([max(.1,radius),max(.2,height),max(.1,radius)])

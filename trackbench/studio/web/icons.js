@@ -1,4 +1,9 @@
 const glyphs = {
+  sidebar: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M10 4v16M6 8h1m-1 4h1"/>',
+  lanes: '<path d="M7 3 3 21M17 3l4 18M12 4v3m0 4v3m0 4v3"/>',
+  fence:'<path d="M2 7h20v5H2zM6 12v7m12-7v7M5 19h2m10 0h2"/>',
+  trees:'<path d="m9 3-6 9h3l-4 5h14l-4-5h3zm0 14v4m6-15 2-3 5 8h-2l3 5h-5m-1 3v2"/>',
+  rotate:'<path d="M20 8a9 9 0 1 0 0 8m0-13v5h-5M2 12h20M12 3c-5 4-5 14 0 18 5-4 5-14 0-18Z"/>',
   map: '<path d="m3 5 6-2 6 3 6-2v15l-6 2-6-3-6 2zM9 3v15m6-12v15"/>',
   box: '<path d="m12 3 9 5v9l-9 5-9-5V8zM3 8l9 5 9-5m-9 5v9M7.5 5.5l9 5"/>',
   import: '<path d="M12 3v11m-5-5 5 5 5-5M4 15v5h16v-5"/>',

@@ -1,56 +1,68 @@
-# TrackWorm for Windows
+# TrackWorm 0.14 for Windows
 
-[Project home](../README.md) · [中文指南](guide.zh-CN.md)
+[Home](../README.md) · [Downloads](https://github.com/Poon-KK/TrackWorm/releases/tag/v0.14.0-beta.1) · [中文](guide.zh-CN.md) · [Runtime](runtime.md) · [Architecture](inside-a-build.md)
 
-## Run the desktop editor
+The current editor uses Chinese control labels. The labels below match the controls you will see on screen.
 
-Use the portable EXE or the per-user Setup on 64-bit Windows 10 or 11. The desktop package includes the Python runtime, geometry libraries and the offline Wutong Mountain sample. The native window uses WebView2, with Edge or Chrome as alternative hosts. Setup can download WebView2 when required. For offline setup on a fresh PC, put Microsoft's x64 Evergreen Standalone Installer, named `MicrosoftEdgeWebView2RuntimeInstallerX64.exe`, beside TrackWorm Setup.
+## First drive
 
-Choose Simple mode for map editing. Map Editor, Build Results and Projects are the three main pages. The shipped interface uses Chinese labels. Choose Expert mode for the parameter editor, cross sections, build recipes and the separate AI workbench.
+1. On Windows 10/11 x64, run Setup or the portable EXE. Both include Python and the geometry libraries. WebView2, Edge or Chrome hosts the window. [Preparing an offline PC](runtime.md).
+2. Choose **我的项目 → 新建项目** (My projects → New). Name your project. To resume, choose **编辑地图** (Edit map). Save a separate draft before testing another configuration. An existing model keeps its old geometry until rebuilt.
+3. Choose **选线 → A/B 路线 → 使用样例** to try the bundled sample. For a real route, search or place A and B on the map. Pick a short stretch with a hill, bend and junction you know.
+4. Open **道路** (Road) and apply **山路预设** (Mountain preset) before editing individual controls. Start with **标准** (Standard width) and **跟随山势** (Follow terrain). Use the two cars to judge passing space. The design sample illustrates the controls. The built preview shows your actual route.
+5. Open **导出 → 生成赛道** (Export → Build). Leave the default project and AC package enabled. **生成任务** tracks jobs. Switch jobs or cancel from there. Allow the final file write to finish. Clearing job history leaves saved projects intact.
+6. Inspect the minimap and elevation profile. Check the inside of a tight bend, bridge approaches and pit position. Edit and rebuild if required.
+7. Set **AC 游戏目录** to the game root containing `content/tracks`. Try automatic discovery, an all-drive scan or manual selection. Install the current result into AC, select a layout and open practice in Content Manager. You can also import the track ZIP into CM. Driving requires Assetto Corsa. CM is needed for its own launch flow.
 
-## Build your first track
+Select a project and press Space to preview it. Archive for later, restore a mistaken deletion from the recycle bin and back up anything you want to keep before permanent deletion. Installed tracks and separately exported copies have their own lifecycles.
 
-1. On **地图编辑** (Map Editor), choose **A/B 路线** and **使用样例** (Use sample), or find a place by name, click the map or enter WGS 84 coordinates.
-2. Choose automatic navigation, or place control points on the junctions you want to pass. For free roam, choose **区域路网**, draw a polygon and close it. You can set a primary route while keeping the roads around it. For a landscape without a driving surface, select **纯地形**.
-3. Select **快速** (Quick) for an initial build. The four presets set road and terrain sample spacing to 6/48, 3/24, 2/12 and 1/6 metres. Smaller spacing increases mesh density and build time.
-4. Choose road and ground materials, vegetation density and optional guardrails. A road following the terrain is the default. For a mountain route, inspect the generated elevation profile and compare it with a GPX/CSV survey if available. A DEM measures terrain; bridge decks and tunnel alignments may require manual verification.
-5. Click **生成赛道** (Generate track). Switch between queued jobs, cancel a selected job, or return to the map. On the results page, orbit the mesh, inspect the longitudinal profile and edit vegetation. Save a new project copy when you want to compare alternatives.
-6. Choose **安装到 AC**. The editor detects Steam libraries, can scan local drives, and accepts a manual game directory containing `acs.exe` and `content/tracks`. Once installed, open practice in Content Manager and confirm the track and layout. Assetto Corsa is required for driving; Content Manager is required for the CM workflow.
+## Choose the roads
 
-## Data, scale and export
+| Action | When to use it |
+|---|---|
+| 自动导航 · Navigation | A to B, with optional independent routing for the return. One-way streets can change the distance. |
+| 自定义走线 · Custom | Add a point **after** a fork on your chosen branch. Drag it or insert another point until the preview follows the road. Check the layer at bridges. |
+| 区域路网 · Road network | Draw a rectangle or close a polygon. Free roam keeps eligible roads inside it. 指定走线 adds a preferred path while keeping side streets. |
+| 纯地形 · Terrain | Prepare a landscape for external modeling. Choose a road mode if you need a drivable surface. |
 
-The built-in sample provides local map, road and elevation data. New online regions need reachable map and routing services. Local OSM road data and HGT elevation tiles offer an offline alternative. GPX, KML, GeoJSON and CSV routes can also be imported.
+A visible basemap does not guarantee routing or elevation service availability. Check the direction of travel, one-way rules and connectivity. Reduce the area, remove suspect waypoints one at a time or supply local OSM and elevation files. Searches and online planning send queries or coordinates to the selected services.
 
-Build city districts in separate projects by giving each a boundary. When you want to drive across adjacent districts in a single layout, build an area covering the roads that connect them.
+## Road and terrain
 
-Width estimation prefers an OSM width tag or complete per-lane widths. For missing data the builder checks nearby segments on the same carriageway, then uses lane count, road class and context. The project records the source of the width. Long A/B routes can use an adjustable terrain corridor. Free roam retains the selected road network.
+- **Width.** Start with the map tags. Look at 路宽明细与道路 ID for the evidence behind each segment. Compensation affects estimates. A minimum width opens bottlenecks. A fixed total width overrides automatic settings. A measured per-road override takes priority. Two 1.86 m cars in the sample give a useful sense of scale.
+- **Slopes.** Compare input DEM and final deck at the same distance in the profile. Move toward 更平缓 for abrupt crests or 保留更多起伏 for a more pronounced climb. Check that 全程平地 is off if the hill disappears. For repeated ripples, try 弯心与交叉口 → 加强平顺. Hold width and route constant between tests.
+- **Detail.** Denser sampling increases mesh cost. It cannot recover measurements missing from the DEM. For long routes, use 路线地形范围 to follow the route, for example after 10 km with 150 m on each side. Keep full terrain when the entire valley matters.
+- **Survey data.** Under 实测修正 · 手机与轨迹日志, use a single RoadLog 1.1 ZIP up to 64 MiB, GPX with elevation, latitude/longitude/altitude-in-metres CSV or a comma-separated LOG with a lat,lon,alt header. Use WGS84 decimal degrees. Compare the track first and enable fitting after checking alignment. Inertial readings alone cannot locate a road.
+- **Cross-section.** A 2% crown across a 4 m half-width drops 8 cm. Adjust center height, crown, ditches, markings and guardrails separately. Zero ditch depth removes the ditch. P marks the pit, S the start and H a hotspot. Verify the snapped positions after building.
 
-The default driving outputs are an independent `.twproj` and an installable AC ZIP. The latter contains KN5 geometry, physical surfaces, spawn markers, a minimap and CM artwork. Optional OBJ and FBX outputs use metres. Reimporting an edited FBX requires Blender and the original project as a template. Respect the original licenses of locally sampled track assets.
+## Scenery
 
-## Project and AI workflows
+Start with bundled materials. When sampling local tracks, inspect the candidates in 检查本机树木. The loose, balanced and strict thresholds are 60, 78 and 90. The top 12 candidates can overlap. Review the source license before sharing imported assets.
 
-Projects normally live under `Documents/TrackWorm/Projects`. The library supports drafts, search, archives, editing, recovery from the recycle bin and permanent deletion. Keeping a `.twproj` lets you export again without refetching the original map.
+Set density separately from distribution. 沿路为主 favors roadside visibility, 近远均衡 mixes roadside and distant trees, and 全区均匀 fills an area. Edit individual trees in 编辑植被. Check the outside of a bend and the sightline to the exit before reinstalling.
 
-In Expert mode, edit a JSON recipe or use the supported code editor to submit a build. In the separate AI workbench, choose your provider or local Ollama, configure the connection, choose a project and select the file excerpts to include. The workbench shows proposed changes and waits for confirmation before executing them locally. A provider may charge for its own API.
+In 环境与分区, use 自动 · 按 OSM 用地 for mapped buildings and land use. For manual work, select 仅使用手绘分区, choose village, housing, business, industry, water or exclusion, then draw and finish the polygon. Keep the same input data, seed and settings to reproduce a layout. Each project supports up to 24 zones, 3–96 vertices per zone and up to 550 buildings. Slope, water and road clearances reduce the final count. Water is visual. Trace complex shorelines manually. Bridge decks and supports depend on road tags and layer data. Missing interchange geometry needs manual work.
 
-For a local agent or script, run `TrackWorm.exe --studio-server` and use the printed loopback address. `POST /api/ai/plan` returns an ID, actions and changes. Present these to the user before submitting the approved ID to `POST /api/ai/apply`. [Bundled tool instructions](../trackbench/studio/data/skills/trackworm/SKILL.md) · [System prompt](../trackbench/studio/data/skills/trackworm/system-prompt.md)
+## Exports
+
+| Output | Next step |
+|---|---|
+| .twproj | Reopen a built model or use it as a conversion template. Retain the recipe, inputs and seed to regenerate. |
+| AC ZIP | Install in AC. Check the selected layout, map, surfaces and start points. |
+| OBJ | Keep the MTL and textures with the model. |
+| FBX | Refine externally. Preserve scale, orientation, object names and materials for reimport with the original template. |
+| BeamNG DAE · Beta | Static Z-up geometry in metres with groups, normals and UVs. Supply trees, materials, a level, collision, spawn points and AI roads in the target editor. |
+
+## AI workspace
+
+Switch to 硬核模式, open AI 工作台 → 连接设置, choose a provider and test your model and key. Verify custom base URLs. The provider may charge for requests. Ordinary modeling works without it. Review selected file excerpts and route coordinates before sending them. Ask for a specific change, review the difference and choose 确认应用到本机 to apply. [API, review process and examples](interfaces.md).
 
 ## Run from source
 
-From the repository root in Windows PowerShell, with Python 3.12 x64 available:
-
-```powershell
+~~~powershell
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-core.txt
 .\.venv\Scripts\python.exe launch.py --studio-server
-```
+~~~
 
-Open the loopback address printed in the console. For a small, reproducible build without online map services, run the following commands from another terminal:
-
-```powershell
-.\.venv\Scripts\python.exe examples\offline_demo.py
-.\.venv\Scripts\python.exe -m trackbench.backend --help
-.\.venv\Scripts\python.exe -m unittest discover -s tests -v
-```
-
-The synthetic sample writes its outputs to `demo-build`. To rebuild the Windows EXE, install `requirements-build.txt` and use `scripts/build-windows.ps1 -Python .\.venv\Scripts\python.exe`. Supply `-InstallerCompiler` with an Inno Setup compiler path to build Setup as well. See the [build scripts](../scripts) for the packaging inputs and source archive process.
+Open the local URL printed in the terminal. For the native window, run `launch.py` without the server flag. [Offline example and packaging](contributing.md) · [Report an issue](https://github.com/Poon-KK/TrackWorm/issues).

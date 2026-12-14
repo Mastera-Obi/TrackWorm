@@ -10,7 +10,7 @@ from .osm import MOTOR_CLASSES
 from .progress import checkpoint
 from .road_design import lane_count, one_way, resolve_width
 
-DIRECT = {"osm_width", "osm_lane_widths"}
+DIRECT = {"osm_width", "osm_lane_widths", "osm_moving_lanes"}
 
 
 @dataclass(frozen=True)
@@ -43,6 +43,7 @@ class NeighborWidths:
         self.anchors={}
         self.lane_counts={}
         self.paths={}
+        self.samples=defaultdict(list)
         for i,way in enumerate(network.ways):
             if i%128==0:
                 checkpoint(progress)
@@ -53,6 +54,9 @@ class NeighborWidths:
             if width.source in DIRECT:
                 self.anchors[way.id]=width.metres
             tagged_lanes=lane_count(way.tags)
+            if tagged_lanes and width.source in DIRECT and 2.6 <= width.metres/tagged_lanes <= 4.1:
+                for label in _labels(way.tags):
+                    self.samples[label].append((way.id,width.metres/tagged_lanes))
             if tagged_lanes and _labels(way.tags):
                 self.lane_counts[way.id]=tagged_lanes
         if not (self.anchors or self.lane_counts):
@@ -179,9 +183,35 @@ class NeighborWidths:
                 value=round(value,3)
                 floor_m=minimum or 0.
                 decision_here=replace(decision, metres=max(floor_m,value), source="neighbor_width", base=value,
-                                      factor=1., minimum_applied=value<floor_m, anchors=anchors)
+                                      factor=1., minimum_applied=value<floor_m, anchors=anchors, paved_margin=0.)
             yield replace(road, line=geom, width=decision_here.metres, width_decision=decision_here)
 
     def sections(self, road, minimum):
         for section in self._from_neighbors(road,minimum,lanes_only=False):
-            yield from self._from_neighbors(section,minimum,lanes_only=True)
+            for part in self._from_neighbors(section,minimum,lanes_only=True):
+                decision=part.width_decision
+                if (not decision or decision.source not in {"lanes","neighbor_lanes"} or
+                        self.settings.width_compensation is not None or part.way_id not in self.lines):
+                    yield part
+                    continue
+                # Calibrate per-lane width from independent nearby sections of the
+                # same named street, even across a change in total lane count.
+                way=self.ways[part.way_id]
+                matches={}
+                for label in sorted(_labels(way.tags)):
+                    for ident,size in self.samples[label]:
+                        if ident not in self.lines or ident==way.id:
+                            continue
+                        other=self.ways[ident]
+                        if (one_way(other.tags)==one_way(way.tags) and
+                            all(other.tags.get(k)==way.tags.get(k) for k in ("highway","layer","bridge","tunnel"))
+                            and self.lines[ident].distance(part.line.interpolate(.5,normalized=True))<=500):
+                            matches[ident]=size
+                if len(matches)>=2 and max(matches.values())-min(matches.values())<=.45:
+                    from statistics import median
+                    base=round(median(matches.values())*decision.lanes,3)
+                    width=max(minimum or 0.,base)
+                    decision=replace(decision,metres=width,source="street_calibration",base=base,
+                                     factor=1.,minimum_applied=width>base,anchors=tuple(sorted(matches)[:8]),paved_margin=0.)
+                    part=replace(part,width=width,width_decision=decision)
+                yield part

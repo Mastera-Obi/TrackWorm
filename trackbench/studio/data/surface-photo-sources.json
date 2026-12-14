@@ -226,5 +226,70 @@
         "provider_md5": "281849f8b5dff149e2da87925aa00fa6"
       }
     }
+  },
+  {
+    "asset": "rock_face_03",
+    "name": "Rock Face 03",
+    "authors": {
+      "Dario Barresi": "Photography",
+      "Rico Cilliers": "Processing"
+    },
+    "dimensions": [
+      2699.9995708465576,
+      2699.9995708465576
+    ],
+    "maps": {
+      "Diffuse": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/rock_face_03/rock_face_03_diff_1k.jpg",
+        "sha256": "ea48e0e47ad42c8bd312476178b1248ec66f0eb19156a26a1c222f2a40caaf2d",
+        "file": "rock_face_03-Diffuse.jpg",
+        "bytes": 927082,
+        "provider_md5": "e4c34abb1aad5befe12754fad507147a"
+      },
+      "nor_gl": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/rock_face_03/rock_face_03_nor_gl_1k.jpg",
+        "sha256": "c6423169583f31715cf0636954bad524e806848a5f2861fcea6794275f726ff0",
+        "file": "rock_face_03-nor_gl.jpg",
+        "bytes": 1146788,
+        "provider_md5": "cbd30858439ece391480c5e67e09de89"
+      }
+    },
+    "material": "ground_rock",
+    "basename": "rock",
+    "licence": "https://polyhaven.com/license",
+    "page": "https://polyhaven.com/a/rock_face_03",
+    "spdx": "CC0-1.0"
+  },
+  {
+    "asset": "brown_mud_dry",
+    "name": "Brown Mud Dry",
+    "authors": {
+      "Rob Tuytel": "All"
+    },
+    "dimensions": [
+      1299.996018409729,
+      1299.996018409729
+    ],
+    "maps": {
+      "Diffuse": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/brown_mud_dry/brown_mud_dry_diff_1k.jpg",
+        "sha256": "a56281b644de614787340f3db45e28d2f72ec32fc19a442f99002bae0ab11398",
+        "file": "brown_mud_dry-Diffuse.jpg",
+        "bytes": 920456,
+        "provider_md5": "0c0ad82fec60f091690c69c23657cb74"
+      },
+      "nor_gl": {
+        "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/brown_mud_dry/brown_mud_dry_nor_gl_1k.jpg",
+        "sha256": "4dd82ecb3e810d4de49d34c7d6cc30152129434a58b3bd786bc9952bc8874877",
+        "file": "brown_mud_dry-nor_gl.jpg",
+        "bytes": 1539092,
+        "provider_md5": "a842517bea5187ccbceb69fd26629d1e"
+      }
+    },
+    "material": "ground_earth",
+    "basename": "earth",
+    "licence": "https://polyhaven.com/license",
+    "page": "https://polyhaven.com/a/brown_mud_dry",
+    "spdx": "CC0-1.0"
   }
 ]

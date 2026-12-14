@@ -22,7 +22,7 @@ SOURCES = {
     "pine_tree_01_twig_alpha_1k.png": (PINE.format("png"), "6f91aa99f2c27108d6f817f874954aa7df8bfbb4dea2673e9322555a6ae79d99"),
     "pine_tree_01_bark_diff_1k.jpg": (PINE.format("jpg"), "5c76836b01c3536fa0e24207b67bf4f3315b53ebe2b4ecc6f08dfcf3f8d74929"),
 }
-SIDE = 512
+SIDE = 1024
 
 
 def originals(cache):
@@ -46,23 +46,23 @@ def originals(cache):
     sprigs = []
     for leaf in leaves:
         leaf = leaf.crop(leaf.getchannel("A").getbbox())
-        leaf.thumbnail((160, 210), Image.Resampling.LANCZOS)
+        leaf.thumbnail((320, 420), Image.Resampling.LANCZOS)
         sprigs.append(leaf)
     return sprigs
 
 
 def crown(family, sprigs):
     rng = random.Random(7109 + family)
-    margin=125
+    margin=250
     layer = Image.new("RGBA", (SIDE+2*margin, SIDE+2*margin))
     pen = ImageDraw.Draw(layer)
     def wood(points, color, width):
-        pen.line([(x+margin,y+margin) for x,y in points], fill=color, width=width)
+        pen.line([(2*x+margin,2*y+margin) for x,y in points], fill=color, width=2*width)
     # Each photographed shoot sits on an explicit small branch. Layered boughs
     # leave gaps in the silhouette and connect the outer leaves to the trunk.
     def stamp(source, x, y, angle, height, value):
         image = sprigs[source]
-        h = max(6, round(height))
+        h = max(12, round(2*height))
         image = image.resize((max(3, round(h * image.width / image.height)), h), Image.Resampling.LANCZOS)
         if rng.random() < .5:
             image = ImageOps.mirror(image)
@@ -72,7 +72,7 @@ def crown(family, sprigs):
         box = Image.new("RGBA", (2*h, 2*h))
         box.alpha_composite(rgb, (h-rgb.width//2, 0))
         box = box.rotate(-math.degrees(angle), resample=Image.Resampling.BICUBIC)
-        layer.alpha_composite(box, (round(x-h)+margin, round(y-h)+margin))
+        layer.alpha_composite(box, (round(2*x-h)+margin, round(2*y-h)+margin))
 
     def branch(x, y, tx, ty, depth, value):
         dx, dy = tx-x, ty-y

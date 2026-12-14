@@ -15,8 +15,8 @@ MATERIALS = {
     "road_coarse": ("1ROAD", (76, 75, 72), 20, .008),
     "road_patched": ("1ROAD", (70, 70, 68), 16, .010),
     "terrain": ("1GRASS", (87, 111, 65), 17, .010),
-    "paint": ("MARKING", (220, 220, 205), 8, .045),
-    "rail": ("1WALL", (158, 169, 170), 7, .24),
+    "paint": ("MARKING", (162, 161, 149), 30, .018),
+    "rail": ("1WALL", (114, 119, 122), 16, .043),
     "vegetation": ("TREE_CANOPY", (76, 118, 66), 13, .015),
     "leaf_cards": ("TREE_CANOPY", (83, 113, 59), 0, .009),
     "bark": ("TREE_TRUNK", (98, 77, 52), 11, .014),
@@ -24,7 +24,14 @@ MATERIALS = {
     "road_gravel": ("1GRAVEL", (117, 98, 76), 26, .006),
     "ground_earth": ("1EARTH", (118, 84, 57), 16, .012),
     "ground_rock": ("1ROCK", (123, 128, 132), 13, .035),
-    "paint_yellow": ("MARKING_YELLOW", (224, 176, 51), 8, .035),
+    "water": ("TW_LAKE", (56,108,131), 4, .18),
+    "plaster": ("TW_WALL", (199,185,162), 9, .013),
+    "brick": ("TW_BRICK", (150,103,77), 14, .012),
+    "tile": ("TW_TILE", (123,64,48), 12, .015),
+    "glazing": ("TW_GLASS", (54,76,92), 3, .19),
+    "concrete_wall": ("TW_FACADE", (143,148,152), 8, .01),
+    "stone": ("TW_STONE", (98,99,96), 0, .009),
+    "paint_yellow": ("MARKING_YELLOW", (177, 139, 60), 26, .016),
 }
 
 # AC KEY, friction, dirt accumulation, valid track.
@@ -55,12 +62,13 @@ def is_ground(material):
 
 
 def has_surface_normal(material):
-    return is_road(material) or material == "terrain"
+    return is_road(material) or is_ground(material) or material == "stone"
 
 
 _MANIFEST=Path(__file__).resolve().parent/"studio"/"data"/"surface-photo-sources.json"
 SURFACE_PHOTOS={entry["material"]:entry for entry in json.loads(_MANIFEST.read_text(encoding="utf8"))}
 PHOTO_CREDITS = {
+    "stone": ("Rock Face 03 by Dario Barresi and Rico Cilliers / Poly Haven, CC0 — https://polyhaven.com/a/rock_face_03",),
     "leaf_cards": (
         "Leaf photography by paramecij (para), CC0 — https://opengameart.org/content/paramecijs-vegetation-base-texture-pack",
         "Pine Tree 01 twig imagery, Poly Haven, CC0 — https://polyhaven.com/a/pine_tree_01",
@@ -85,18 +93,24 @@ _PRESETS = {
 
 def shader_settings(key):
     if key == "leaf_cards":
-        return "ksTree", {"ksAmbient": .55, "ksDiffuse": .47, "ksSpecular": .009,
+        return "ksTree", {"ksAmbient": .34, "ksDiffuse": .28, "ksSpecular": .003,
                           "ksSpecularEXP": 20., "ksEmissive": 0., "ksAlphaRef": .43}
-    if key == "terrain":
-        return "ksPerPixelNM", {"ksAmbient": .40, "ksDiffuse": .55, "ksSpecular": .009,
+    if key == "bark":
+        return "ksPerPixel", {"ksAmbient": .44, "ksDiffuse": .36, "ksSpecular": .003,
+                              "ksSpecularEXP": 12., "ksEmissive": 0., "ksAlphaRef": 0.}
+    if is_ground(key) or key=="stone":
+        return "ksPerPixelNM", {"ksAmbient": .31, "ksDiffuse": .33, "ksSpecular": .007,
                                 "ksSpecularEXP": 18., "ksEmissive": 0., "ksAlphaRef": 0.,
                                 "fresnelC": .001, "fresnelEXP": 5., "fresnelMaxLevel": .008,
                                 "nmObjectSpace": 0.}
     if is_road(key):
-        return "ksPerPixelNM", {"ksAmbient": .32, "ksDiffuse": .39, "ksSpecular": MATERIALS[key][3],
+        return "ksPerPixelNM", {"ksAmbient": .285, "ksDiffuse": .34, "ksSpecular": MATERIALS[key][3],
                                 "ksSpecularEXP": 22., "ksEmissive": 0., "ksAlphaRef": 0.,
                                 "fresnelC": .004, "fresnelEXP": 5., "fresnelMaxLevel": .018,
                                 "nmObjectSpace": 0.}
+    if key in ("paint", "paint_yellow", "rail"):
+        return "ksPerPixel", {"ksAmbient": .32, "ksDiffuse": .42, "ksSpecular": MATERIALS[key][3],
+                              "ksSpecularEXP": 22., "ksEmissive": 0., "ksAlphaRef": 0.}
     return "ksPerPixel", {"ksAmbient": .42, "ksDiffuse": .62, "ksSpecular": MATERIALS[key][3],
                           "ksSpecularEXP": 28., "ksEmissive": 0., "ksAlphaRef": 0.}
 
@@ -122,6 +136,6 @@ def surface_sources(road=None, ground=None):
                 "texture": key + ".dds", "shader": shader, "shader_properties": properties,
                 "source": " ".join(PHOTO_CREDITS.get(key, ("Original TrackWorm procedural surface",)))}
         if has_surface_normal(key):
-            info.update(normal_texture=key + "_nm.dds", texture_size_px=512)
+            info.update(normal_texture=key + "_nm.dds", texture_size_px=1024)
         sources[role] = info
     return sources

@@ -47,13 +47,20 @@ def _route_network(cache, routes, progress):
         return
     stride=max(4,ceil(len(positive)/220))
     ids=sorted({*positive[::stride],positive[-1]})
-    query="[out:json][timeout:6];node(id:"+",".join(map(str,ids))+");way(bn)[highway];out geom;"
+    legacy="[out:json][timeout:6];node(id:"+",".join(map(str,ids))+");way(bn)[highway];out geom;"
+    # Reuse the existing request and limit optional context to the sampled route.
+    extra='way(around.pts:110)[natural=water];way(around.pts:110)[waterway~"^(river|stream|riverbank|canal)$"];'
+    if max(r.length_m for r in routes)<12000:
+        extra+='way(around.pts:90)[landuse~"^(residential|commercial|industrial|reservoir|basin|retail)$"];'
+    if max(r.length_m for r in routes)<3500:
+        extra+='way(around.pts:65)[building];'
+    query="[out:json][timeout:6];node(id:"+",".join(map(str,ids))+")->.pts;(way(bn.pts)[highway];"+extra+");out geom;"
     first=routes[0].points[0]
     providers=(ASIA_OVERPASS,DEFAULT_OVERPASS) if 0<first.lat<60 and 70<first.lon<151 else (DEFAULT_OVERPASS,)
     def parse(raw):
         return _parse_overpass(raw,"OSM route tags",allow_empty=True,progress=progress),sha256(raw).hexdigest()
     path=_cache_file(cache,"route-attributes",query)
-    source=_load_cache(path,LIMIT,parse,progress)
+    source=_load_cache(path,LIMIT,parse,progress) or _load_cache(_cache_file(cache,"route-attributes",legacy),LIMIT,parse,progress)
     if source:
         matching,digest=source
         yield matching,digest,"cached"
@@ -77,10 +84,13 @@ def enrich_route(network, routes, cache, progress=None):
     nodes={}
     ways={}
     sources=[]
+    features={w.id:w for w in network.scenery}
     for part in _cached_tiles(cache,routes,progress):
         nodes.update(part.nodes);ways.update((w.id,w) for w in part.ways)
+        features.update((w.id,w) for w in part.scenery)
     for part,digest,_ in _route_network(cache,routes,progress):
         nodes.update(part.nodes);ways.update((w.id,w) for w in part.ways)
+        features.update((w.id,w) for w in part.scenery)
         sources.append({"provider":"OpenStreetMap via Overpass","response_sha256":digest})
     lookup=defaultdict(set)
     wanted={tuple(sorted((str(a),str(b)))) for r in routes for a,b in zip(r.osm_node_ids,r.osm_node_ids[1:]) if a and b and a!=b}
@@ -107,4 +117,4 @@ def enrich_route(network, routes, cache, progress=None):
         enriched.append(replace(r,way_ids=tuple(assigned)))
     info={"matched_edges":matched,"total_edges":sum(len(r.way_ids) for r in routes),"responses":sources}
     provenance={**(network.provenance or {}),"osm_carriageway_match":info}
-    return replace(network,nodes={**network.nodes,**nodes},ways=(*network.ways,*ways.values()),provenance=provenance),enriched
+    return replace(network,nodes={**network.nodes,**nodes},ways=(*network.ways,*ways.values()),scenery=tuple(features.values()),provenance=provenance),enriched

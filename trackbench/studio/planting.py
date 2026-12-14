@@ -10,7 +10,7 @@ from shapely.strtree import STRtree
 from ..backend.products import load_project
 from ..backend.selection import metric_coverage
 from ..backend.scenery import (
-    AUTO_MESHES, LEAF_FAMILIES, MAX_FOREST_TREES, PHOTO_CROWN_BLOCK, SCATTER_ID_BASE, SPECIES, ForestLayout, ForestSite,
+    AUTO_MESHES, LEAF_FAMILIES, MAX_ROADSIDE_TREES, PHOTO_CROWN_BLOCK, SCATTER_ID_BASE, SPECIES, ForestLayout, ForestSite,
     GroundTriangles, Parts, add_tree, at_density, forest_capacity, forest_meshes, road_footprint,
     scatter_address, validate_scatter,
 )
@@ -116,6 +116,9 @@ class PlantScene:
         self.ground = [GroundTriangles(m, max(grid_step, span / 160)) for m in ground]
         scene = metadata.get("scene", {})
         self.extent = metric_coverage(scene) if scene.get("coverage") or scene.get("polygon") else box(*bounds)
+        if scene.get("no_plant"):
+            from shapely.geometry import shape
+            self.extent=self.extent.difference(shape(scene["no_plant"]).buffer(.6))
         self.seed = repr(tuple(scene.get("bounds") or [round(v, 6) for v in bounds]))
         self.road = road_footprint(m for m in model.meshes if is_road(m.material))
         self._forest = None
@@ -205,7 +208,7 @@ class PlantScene:
         return None
 
     def _bank(self, distribution):
-        if not self.ground:
+        if not self.ground or self.extent.is_empty:
             return ()
         with self._bank_lock:
             if distribution not in self._banks:
@@ -220,7 +223,7 @@ class PlantScene:
             not isinstance(adds, list)
             or not isinstance(removes, list)
             or len(adds) > 500
-            or len(removes) > max(10000, len(self.ids) + MAX_FOREST_TREES)
+            or len(removes) > max(10000, len(self.ids) + MAX_ROADSIDE_TREES)
         ):
             raise ValueError("每次可新增 500 株植物，删除项须来自本工程。")
         controls = changes.get("scatter")

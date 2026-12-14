@@ -202,7 +202,8 @@ export function createMap(config, events) {
         weight:4,lineJoin:'round',bubblingMouseEvents:false}).addTo(alternateLines);
       line.on('click',e=>{
         const pos=[e.latlng.lat,e.latlng.lng];
-        if(tool.startsWith('layout-'))events.layoutPoint(tool.slice(7),pos);
+        if(tool==='zone')events.zone(point);
+    else if(tool.startsWith('layout-'))events.layoutPoint(tool.slice(7),pos);
         else if(tool==='via')events.via(pos);else if(tool==='a'||tool==='b')events.point(tool,pos);else events.alternative(option.choice);
       });
     }
@@ -291,7 +292,8 @@ export function createMap(config, events) {
   }
   map.on('click',e=>{
     const point=[e.latlng.lat,e.latlng.lng];
-    if(tool.startsWith('layout-'))events.layoutPoint(tool.slice(7),point);
+    if(tool==='zone')events.zone(point);
+    else if(tool.startsWith('layout-'))events.layoutPoint(tool.slice(7),point);
     else if(tool==='polygon')events.addVertex(point);
     else if(tool==='manual')events.addManual(point);
     else if(tool==='via')events.via(point);
@@ -343,6 +345,42 @@ export function createMap(config, events) {
   el('layer-roads').onchange=e=>{if (e.target.checked) roads.addTo(map);else roads.remove();events.mapChanged();};
   el('layer-labels').onchange=refreshLabels;
   el('base-relief').onchange=backdrop;el('base-osm').onchange=backdrop;
+  const references=document.createElement('div');
+  references.className='map-references';
+  references.innerHTML='<strong>在外部地图核对中心点</strong><a target="_blank" rel="noopener noreferrer">高德地图 ↗</a><a target="_blank" rel="noopener noreferrer">Google Earth ↗</a><button class="text-btn" type="button">导出路线与选区 KML</button>';
+  el('layer-panel').append(references);
+  const [amap,earth]=references.querySelectorAll('a');
+  function referenceLinks(){
+    const {lat,lng}=map.getCenter().wrap();
+    const longitude=lng.toFixed(7),latitude=lat.toFixed(7);
+    amap.href='https://uri.amap.com/marker?position='+longitude+','+latitude+'&coordinate=wgs84&name=TrackWorm&src=TrackWorm';
+    earth.href='https://earth.google.com/web/search/'+latitude+','+longitude;
+  }
+  map.on('moveend',referenceLinks);
+  references.querySelector('button').onclick=()=>{
+    const shapes=[];
+    const format=points=>points.map(([lon,lat])=>Number(lon).toFixed(7)+','+Number(lat).toFixed(7)+',0').join(' ');
+    for(const feature of routeLine?.toGeoJSON(false).features || []){
+      if(feature.geometry.type!=='LineString')continue;
+      shapes.push('<LineString><tessellate>1</tessellate><coordinates>'+format(feature.geometry.coordinates)+'</coordinates></LineString>');
+    }
+    if(mode!=='route' && selectedBounds && !areaOpen){
+      const corners=[selectedBounds.getNorthWest(),selectedBounds.getNorthEast(),selectedBounds.getSouthEast(),selectedBounds.getSouthWest()];
+      const outer=areaRing.length?areaRing:corners.map(p=>[p.lat,p.lng]);
+      const ring=points=>'<LinearRing><coordinates>'+format([...points,points[0]].map(([lat,lon])=>[lon,lat]))+'</coordinates></LinearRing>';
+      shapes.push('<Polygon><outerBoundaryIs>'+ring(outer)+'</outerBoundaryIs>'+areaHoles.map(h=>'<innerBoundaryIs>'+ring(h)+'</innerBoundaryIs>').join('')+'</Polygon>');
+    }
+    if(!shapes.length){
+      const p=map.getCenter().wrap();
+      shapes.push('<Point><coordinates>'+format([[p.lng,p.lat]])+'</coordinates></Point>');
+    }
+    const xml='<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://www.opengis.net/kml/2.2"><Placemark><name>TrackWorm</name><description>© OpenStreetMap contributors · https://www.openstreetmap.org/copyright</description><MultiGeometry>'+shapes.join('')+'</MultiGeometry></Placemark></kml>';
+    const link=document.createElement('a');
+    link.href=URL.createObjectURL(new Blob([xml],{type:'application/vnd.google-earth.kml+xml'}));
+    link.download='TrackWorm.kml';
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+  };
   el('layers-toggle').onclick=()=>{const panel=el('layer-panel');panel.hidden=!panel.hidden;el('layers-toggle').setAttribute('aria-expanded',String(!panel.hidden));};
   if(!importSource){
     // Fill the initial map with measured terrain, including on wide desktop displays.
@@ -350,7 +388,18 @@ export function createMap(config, events) {
     map.setView(sample.getCenter(),Math.min(18,Math.max(cover,config.zoom || 16)),{animate:false});
   } else {map.fitBounds(source,{padding:[20,20],maxZoom:18});}
   backdrop();
-  return {configure,loadOverlay,collectBasemap,areaName,endpoint,manual,viaPins,layoutPin,alternatives,partial,route,coverage,setBounds,fit,focus,found,cancelDrawing,resetSource,
+  referenceLinks();
+  const annotations=L.layerGroup().addTo(map);
+  function zones(areas,draft){
+    annotations.clearLayers();
+    const colors={water:'#1687db',clear:'#475569',commercial:'#6657cf',industrial:'#73665b',residential:'#e48626',village:'#cc5867'};
+    for(const area of [...areas,...(draft?[draft]:[])]){
+      const pts=area.points, style={color:colors[area.kind],weight:2,fillOpacity:.19,interactive:false,pane:'selection'};
+      if(pts.length>=2)(pts.length>2?L.polygon:L.polyline)(pts,{...style,dashArray:area===draft?'6 4':null}).addTo(annotations);
+      if(area===draft)for(const p of pts)L.circleMarker(p,{...style,radius:4,fillOpacity:1}).addTo(annotations);
+    }
+  }
+  return {zones,configure,loadOverlay,collectBasemap,areaName,endpoint,manual,viaPins,layoutPin,alternatives,partial,route,coverage,setBounds,fit,focus,found,cancelDrawing,resetSource,
     constructionSnapshot:()=>({roads:overlayFeatures,sampleBounds:config.sample_bounds,sourceBounds:fromBounds(source),source:sourceConfig.source_label}),
     resize:()=>map.invalidateSize({pan:false,animate:false}),sample,
     distance:(a,b)=>map.distance(a,b)};

@@ -1,6 +1,6 @@
 # 运行环境与故障排查 · Runtime and troubleshooting
 
-[首页 / Home](../README.md) · [下载 0.8.0-beta.2 / Download](https://github.com/panshangru-netizen/TrackWorm/releases/tag/v0.8.0-beta.2) · [中文操作指南](guide.zh-CN.md) · [English user guide](guide.en.md)
+[首页 / Home](../README.md) · [下载 0.14.0-beta.1 / Download](https://github.com/Poon-KK/TrackWorm/releases/tag/v0.14.0-beta.1) · [中文操作指南](guide.zh-CN.md) · [English user guide](guide.en.md)
 
 ## macOS Apple Silicon
 
@@ -9,34 +9,43 @@
 Requires **Apple Silicon and macOS 14 or later**. Unzip the archive, move the app to Applications and open it. The app bundles Python and its build dependencies and uses system WebKit. The bundled Wutong sample builds offline. Preview bundles are ad-hoc signed and lack Apple notarization. If Gatekeeper blocks the first launch, verify the published SHA-256, then use **System Settings → Privacy & Security → Open Anyway** for this app.
 
 ```sh
-shasum -a 256 -c TrackWorm-0.8.0-beta.2-macOS-arm64.zip.sha256
+shasum -a 256 -c TrackWorm-0.14.0-beta.1-macOS-arm64.zip.sha256
 ```
 
-编辑、三维预览、`.twproj`、AC ZIP、OBJ 和 FBX 导出都在 Mac 上运行。用 Windows 版 Assetto Corsa 和 Content Manager 试跑。已有可写的 Windows 游戏目录时可以手动指定。AI 工作台的 API 密钥用于当前会话。 / Build, preview and export on the Mac. For an in-game run, use Assetto Corsa and Content Manager on Windows. A mounted Windows installation can be selected as the track destination. API keys entered in the AI workbench last for the current session.
+Mac 可编辑项目、三维预览并导出 `.twproj`、AC ZIP、OBJ、FBX 和 BeamNG DAE 静态白模。用 Windows 版 Assetto Corsa 和 Content Manager 试跑。已有可写的 Windows 游戏目录时可以手动指定。AI 工作台的 API 密钥用于当前会话。 / Build, preview and export TWPROJ, AC ZIP, OBJ, FBX and static BeamNG DAE scenes on the Mac. For an in-game run, use Assetto Corsa and Content Manager on Windows. A mounted Windows installation can be selected as the track destination. API keys entered in the AI workbench last for the current session.
+
+升级前备份工程库（默认 `~/Documents/TrackWorm/Projects`）。旧工程保留原模型。要使用新版的路宽、坡度和接缝处理，请用原始选线和数据另存一份重新生成。仅测试导入时，可用 `TRACKWORM_OUTPUT` 指向工程库副本。
+
+Back up the project library before upgrading. Imported models keep their original geometry. Rebuild from the same inputs as a separate project to apply the new road fitting. Set `TRACKWORM_OUTPUT` to a copy of the library for isolated tests.
 
 从源码打包需要 Xcode Command Line Tools 和原生 ARM64 Python 3.14。 / A source build requires the Xcode Command Line Tools and native ARM64 Python 3.14.
 
 ```sh
 python3.14 -m venv .venv
 .venv/bin/python -m pip install --only-binary=:all: -r requirements-macos.txt
-.venv/bin/python scripts/build-macos.py
-.venv/bin/python scripts/verify-macos.py dist/*-macOS-arm64.zip
+.venv/bin/python -m unittest discover -s tests -q
+.venv/bin/python scripts/build-macos.py --destination dist/0.14
+.venv/bin/python scripts/verify-macos.py dist/0.14/TrackWorm-0.14.0-beta.1-macOS-arm64.zip
 ```
 
+验收脚本会解压 ZIP、检查签名和架构、离线生成双向样例、验证五种导出并重新导入工程。加上 `--legacy-project /path/to/old.twproj` 可额外检查旧工程。 / The archive check tests signatures, architecture, offline round-trip generation, all five formats and project reimport. Add `--legacy-project /path/to/old.twproj` to verify an older file.
+
 GitHub Actions 用 Apple Silicon runner 跑测试、打包、校验签名与架构，并从 ZIP 解压后离线构建双向赛道。推送 `v*-macos.*` 标签会在同一仓库发布通过验证的 ZIP 和校验文件。 / Actions tests the source, verifies the archived ARM64 app and builds a round-trip offline. Pushing a matching tag publishes the verified ZIP and checksum in that repository.
+
+## Windows x64
 
 ### 我该下载哪个文件？ · Which file should I download?
 
 | 文件 / File | 怎么用 / When to choose it |
 | --- | --- |
-| **TrackWorm-0.8.0-beta.2-Setup.exe** | Windows 10/11 x64 普通用户首选。安装在当前用户的应用目录，建立开始菜单入口，并检查窗口运行环境。Per-user installation with shortcuts and a desktop runtime check. |
-| **TrackWorm-0.8.0-beta.2.exe** | 同样的编辑器，双击启动。电脑已有 WebView2、Edge 或 Chrome 时适用。Portable editor for a PC with a supported window host already installed. |
-| **TrackWorm-0.8.0-beta.2-Source.zip** | 与发布版匹配的源码，含样例、测试、打包脚本及捆绑的第三方源码。Matching source for the released binaries, with examples, tests, packaging scripts and vendored sources. |
+| **TrackWorm-0.14.0-beta.1-Setup.exe** | Windows 10/11 x64 普通用户首选。安装在当前用户的应用目录，建立开始菜单入口，并检查窗口运行环境。Per-user installation with shortcuts and a desktop runtime check. |
+| **TrackWorm-0.14.0-beta.1.exe** | 同样的编辑器，双击启动。电脑已有 WebView2、Edge 或 Chrome 时适用。Portable editor for a PC with a supported window host already installed. |
+| **TrackWorm-0.14.0-beta.1-Source.zip** | 与发布版匹配的源码，含样例、测试、打包脚本及捆绑的第三方源码。Matching source for the released binaries, with examples, tests, packaging scripts and vendored sources. |
 
 Release 页面列有三个附件的 SHA-256。打开 PowerShell，将下面的文件名换成下载的实际文件名，即可核验。The release notes list a checksum for each asset. Compare it with the result of this command.
 
 ```powershell
-Get-FileHash .\TrackWorm-0.8.0-beta.2-Setup.exe -Algorithm SHA256
+Get-FileHash .\TrackWorm-0.14.0-beta.1-Setup.exe -Algorithm SHA256
 ```
 
 ### 运行库按功能划分 · Requirements by task
@@ -68,5 +77,5 @@ Get-FileHash .\TrackWorm-0.8.0-beta.2-Setup.exe -Algorithm SHA256
 
 ### 从源码运行或构建 · Source and build dependencies
 
-Windows 打包脚本以 Python 3.12 x64 为基准。运行源码按 `requirements-core.txt` 安装 Shapely 与 Pillow 及其依赖；打包按 `requirements-build.txt` 安装固定版本的 NumPy、PyInstaller 和 hooks。桌面宿主构建使用 Windows .NET Framework 编译器及经校验的 WebView2 SDK。构建 Setup 时额外提供 Inno Setup 编译器。  
+Windows 打包脚本以 Python 3.12 x64 为基准。运行源码按 `requirements-core.txt` 安装 Shapely 与 Pillow 及其依赖；打包按 `requirements-build.txt` 安装固定版本的 NumPy、PyInstaller 和 hooks。桌面宿主构建使用 Windows .NET Framework 编译器及经校验的 WebView2 SDK。构建 Setup 时额外提供 Inno Setup 编译器。
 The release build uses Python 3.12 x64. Core and packaging requirements are pinned separately. Building the native window host uses the Windows .NET Framework compiler and the verified WebView2 SDK. Building the installer also requires Inno Setup. The Windows binaries already contain the application runtime. [Core requirements](../requirements-core.txt) · [Packaging requirements](../requirements-build.txt) · [Build script](../scripts/build-windows.ps1) · [Source quick start](guide.en.md#run-from-source)

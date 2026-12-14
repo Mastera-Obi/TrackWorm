@@ -12,7 +12,7 @@ from ..project import Project
 from ..route import load_route
 from .api import make_service
 from .pipeline import MapBackend, convert, default_cache
-from .products import FORMATS, export_products
+from .products import FORMATS, SUPPORTED_FORMATS, export_products
 from .scene import SceneSettings
 
 
@@ -36,7 +36,7 @@ def parser():
     def export_options(command, has_name=True):
         command.add_argument("--output", type=Path, required=True, help="输出目录")
         command.add_argument("--id", dest="track_id", help="赛道目录名，使用小写英文字母、数字、连字符和下划线")
-        command.add_argument("--formats", nargs="+", choices=FORMATS, default=FORMATS)
+        command.add_argument("--formats", nargs="+", choices=SUPPORTED_FORMATS, default=FORMATS)
         if has_name:
             command.add_argument("--name", default="OSM Road Scene")
 
@@ -58,6 +58,7 @@ def parser():
             command.add_argument("--road-width", type=float, help="统一道路宽度（米）")
             command.add_argument("--road-environment", choices=("auto","urban","rural","mountain"), default="auto",
                                  help="选择估算路宽的道路预设")
+            command.add_argument("--mountain-bias", type=int, choices=(-1,0,1), default=0, help="山路缺少标宽时各段加减一米")
             command.add_argument("--width-compensation", type=float, help="估算路宽的倍率，1–1.6，留空按路型")
             command.add_argument("--road-markings", choices=("auto","off"), default="auto", help="自动生成练习标线或关闭")
             command.add_argument("--drive-width-min", type=float, help="机动车道最小通行宽度（米）。留空自动保留地图标宽，0 关闭下限")
@@ -184,7 +185,7 @@ def run(args):
         vegetation=args.vegetation, guardrails=getattr(args, "guardrails", False),
         **{key: getattr(args, key) for key in ("road_step", "road_width", "max_grade", "smoothing", "side_blend",
                                                "road_profile", "road_material","ground_material","road_environment",
-                                               "width_compensation","road_markings",
+                                               "width_compensation","mountain_bias","road_markings",
                                                "vegetation_density","vegetation_distribution","drive_width_min","scenery_assets","asset_track",
                                                "terrain_coverage","corridor_threshold_km","corridor_radius_m")
            if hasattr(args, key)},

@@ -9,3 +9,5 @@ build_result 是本机读取的当前任务状态、阶段、错误与导出文�
 区域 mode=area 使用 bounds（南、西、北、东）或 polygon（有序的纬度、经度点）。只给边界即自由漫游。区域内给 start、end 和可选的 waypoints 会保留完整路网。单独 A/B 可用 route_mode=navigation 或 manual，自定义方式按顺序沿当地可通行道路连接途经点。settings.drive_width_min 是区域机动车道保底宽度，显式 road_width 优先。独立路线默认使用 terrain_coverage=auto，达到 corridor_threshold_km（默认 10）时按每侧 corridor_radius_m（1 至 200 米，默认 150）生成地形与植被，始终容纳道路横断面。
 
 山路新工程采用 road_profile=terrain。解释高程时请结合本地构建给出的路面、地形高程和用户提供的测量数据，标明各项来源及适用路段。
+
+用户提到弯心折边、路口硬拼接时，先报告 deck_audit 的层级、折角和具体位置。对照新旧结果，避免将减少总爬升当作修好局部接缝。用户要增加环境层次时，优先地图建筑轮廓、水系与用地，其次使用用户圈定的分区。不要从地址猜测具体楼或桥的位置。区分真实位置、规则生成和缺少证据。先提出改变最少参数的一项修订，在工作台确认后执行。

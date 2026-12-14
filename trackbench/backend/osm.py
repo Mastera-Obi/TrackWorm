@@ -84,6 +84,7 @@ class RoadNetwork:
     places: tuple[Place, ...] = ()
     restrictions: tuple[_Restriction, ...] = ()
     provenance: dict | None = None
+    scenery: tuple[RoadWay, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -93,6 +94,7 @@ class RoutePath:
     way_ids: tuple[str, ...]
     length_m: float
     provenance: dict | None = None
+    scenery: tuple[RoadWay, ...] = ()
     osm_node_ids: tuple[int, ...] = ()
 
 
@@ -159,6 +161,11 @@ def _restriction(tags: dict[str, str], members) -> _Restriction | None:
     return None
 
 
+def _land(tags):
+    return (tags.get("building","no") not in ("no","roof","bridge") or tags.get("natural")=="water" or tags.get("waterway") in ("river","stream","canal","riverbank")
+            or tags.get("landuse") in ("reservoir","basin","residential","industrial","commercial","retail"))
+
+
 def _finish_network(nodes, ways, node_tags, relations, source, allow_empty=False) -> RoadNetwork:
     places = [
         Place(label, nodes[identifier], source)
@@ -172,9 +179,11 @@ def _finish_network(nodes, ways, node_tags, relations, source, allow_empty=False
         known = [nodes[identifier] for identifier in way.nodes if identifier in nodes]
         if known:
             places.extend(Place(label, known[len(known) // 2], source) for label in labels)
-    if not ways and not allow_empty:
+    scenery = tuple(w for w in ways if w.tags.get("highway") not in ROAD_CLASSES)
+    ways = [w for w in ways if w.tags.get("highway") in ROAD_CLASSES]
+    if not ways and not scenery and not allow_empty:
         raise ValueError("该 OSM 数据没有可建模的道路，请扩大所选区域或导入包含道路的文件。")
-    return RoadNetwork(nodes, tuple(ways), source, tuple(places), tuple(relations))
+    return RoadNetwork(nodes, tuple(ways), source, tuple(places), tuple(relations), scenery=scenery)
 
 
 def _parse_overpass(raw: bytes, source: str, *, allow_empty=False, progress=None) -> RoadNetwork:
@@ -196,7 +205,7 @@ def _parse_overpass(raw: bytes, source: str, *, allow_empty=False, progress=None
             nodes[identifier] = _point(item.get("lat"), item.get("lon"), tags)
             if tags:
                 node_tags[identifier] = tags
-        elif kind == "way" and tags.get("highway") in ROAD_CLASSES:
+        elif kind == "way" and (tags.get("highway") in ROAD_CLASSES or _land(tags)):
             identifiers = item.get("nodes")
             if not isinstance(identifiers, list):
                 raise ValueError("OSM 道路缺少节点引用。请导出包含节点编号的 Overpass 数据。")
@@ -251,7 +260,7 @@ def _parse_osm(raw: bytes, source: str) -> RoadNetwork:
             nodes[identifier] = _point(item.get("lat"), item.get("lon"), tags)
             if tags:
                 node_tags[identifier] = tags
-        elif kind == "way" and tags.get("highway") in ROAD_CLASSES:
+        elif kind == "way" and (tags.get("highway") in ROAD_CLASSES or _land(tags)):
             references = [(node, _identifier(node.get("ref"))) for node in item if _xml_name(node) == "nd"]
             identifiers = tuple(identifier for _, identifier in references)
             if len(identifiers) >= 2:
@@ -437,12 +446,17 @@ def _public_boxes(bounds):
     return tuple((a, b, c, d) for a, c in zip(lats, lats[1:]) for b, d in zip(lons, lons[1:]))
 
 
-def _overpass_query(bounds, timeout):
+def _overpass_query(bounds, timeout, include_scenery=True):
     box = ",".join(f"{value:.7f}" for value in bounds)
+    small=(bounds[2]-bounds[0])*(bounds[3]-bounds[1])<=.00028
     highway = "|".join(sorted(ROAD_CLASSES))
+    extra=(f'way["natural"="water"]({box});way["waterway"~"^(river|stream|riverbank|canal)$"]({box});'
+           f'way["landuse"~"^(reservoir|basin|residential|industrial|commercial|retail)$"]({box});') if include_scenery else ""
+    if include_scenery and small:extra+=f'way["building"]({box});'
     return (
         f'[out:json][timeout:{timeout}][maxsize:67108864];way["highway"~"^({highway})$"]({box})->.roads;'
         f'(.roads;rel(bw.roads)["type"~"^restriction(:motorcar|:motor_vehicle)?$"];'
+        f'{extra}'
         f'node["name"]["place"]({box});node["name"]["amenity"]({box});'
         f'node["name"]["tourism"]({box}););out body geom;'
     )
@@ -503,8 +517,8 @@ def _covering_network(bounds, providers, cache_dir, progress):
                 host = urlsplit(url).hostname
                 box = _bbox(piece["bounds"])
                 name = piece["file"]
-                expected = {_cache_file(cache_dir, "roads", url + "\n" + _overpass_query(box, seconds)).name
-                            for seconds in (12, 32)}
+                expected = {_cache_file(cache_dir, "roads", url + "\n" + _overpass_query(box, seconds, land)).name
+                            for seconds in (12, 32) for land in (True,False)}
                 if name not in expected:
                     break
                 network = _load_cache(index.parent / "roads" / name, MAX_OVERPASS_BYTES,
@@ -523,8 +537,10 @@ def _merge_networks(networks, bounds):
     hosts = list(dict.fromkeys(net.provenance["provider"] for net in networks))
     source = f"OpenStreetMap · Overpass ({', '.join(hosts)}) · {OSM_ATTRIBUTION}"
     nodes, ways, places, restrictions = {}, {}, {}, {}
+    scenery = {}
     for network in networks:
         nodes.update(network.nodes)
+        scenery.update((w.id,w) for w in network.scenery)
         ways.update((way.id, way) for way in network.ways)
         places.update((place, None) for place in network.places)
         restrictions.update((rule, None) for rule in network.restrictions)
@@ -533,7 +549,7 @@ def _merge_networks(networks, bounds):
     provenance = {"kind": "overpass", "providers": hosts, "bounds_wgs84": list(bounds),
                   "tiles": [net.provenance for net in networks], "attribution": OSM_ATTRIBUTION}
     return RoadNetwork(nodes, tuple(ways.values()), source, tuple(places),
-                       tuple(restrictions), provenance)
+                       tuple(restrictions), provenance, tuple(scenery.values()))
 
 
 def fetch_network(bounds, cache_dir: str | Path, endpoint: str | None = None, *, progress=None) -> RoadNetwork:

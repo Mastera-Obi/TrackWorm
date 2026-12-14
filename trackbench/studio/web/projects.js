@@ -3,7 +3,7 @@ import {icon} from './icons.js';
 const el=id=>document.getElementById(id);
 const projectId=p=>p?.project_id || p?.id;
 const endpoint=id=>'/api/projects/'+encodeURIComponent(id);
-const types={route:'A/B 路线',roundtrip:'往返路线',area:'区域路网',terrain:'纯地形',import:'导入工程'};
+const types={route:'A/B 路线',roundtrip:'往返路线',area:'区域路网',terrain:'纯地形',import:'导入项目'};
 function button(text,style,action) {
   const node=document.createElement('button');node.type='button';node.className=style;node.textContent=text;node.onclick=action;return node;
 }
@@ -22,8 +22,8 @@ export function projectLibrary({request,post,open,reuse,current,changed,addVersi
     const data=await post(endpoint(p.id)+'/'+verb,body);changed({...p,...data,removed:['trash','purge'].includes(verb)});await refresh();if(message)notify(message);
   }
   function remove(p,permanent){
-    removing={p,permanent};el('remove-title').textContent=permanent?'永久删除工程？':'移到回收站？';
-    el('remove-body').textContent='「'+p.name+'」'+(permanent?'的本地工程文件及历史版本将被永久删除，无法恢复。':'及其历史版本将一起移入回收站，可以恢复。');
+    removing={p,permanent};el('remove-title').textContent=permanent?'永久删除项目？':'移到回收站？';
+    el('remove-body').textContent='「'+p.name+'」'+(permanent?'的本地项目文件及历史版本将被永久删除，无法恢复。':'及其历史版本将一起移入回收站，可以恢复。');
     el('remove-confirm').textContent=permanent?'永久删除':'移到回收站';el('remove-message').hidden=true;el('remove-dialog').showModal();el('remove-close').focus();
   }
   async function history(p,host,toggle){
@@ -36,35 +36,71 @@ export function projectLibrary({request,post,open,reuse,current,changed,addVersi
       host.hidden=false;toggle.setAttribute('aria-expanded','true');
     }catch(e){notify(e.message);}finally{toggle.disabled=false;}
   }
+  const look=el('quick-look');
+  let inspection;
+  el('quick-close').onclick=()=>look.close();
+  look.addEventListener('close',()=>{
+    inspection?.abort();
+    el('quick-reset').onclick=null;
+    el('quick-model').replaceWith(el('quick-model').cloneNode(false));
+  });
+  async function peek(p){
+    if(look.open)return;
+    const {signal}=inspection=new AbortController();
+    el('quick-title').textContent=p.name || '三维速览';
+    el('quick-open').onclick=()=>{look.close();openSafe(p.id);};
+    const message=el('quick-message');
+    message.textContent='正在读取本地模型…';
+    look.showModal();
+    try{
+      const {showPreview}=await import('./viewer.js');
+      const handle=await showPreview(el('quick-model'),endpoint(p.id)+'/preview',signal);
+      if(signal.aborted)return;
+      message.textContent='';
+      el('quick-reset').onclick=()=>handle.reset();
+    }catch(error){if(!signal.aborted)message.textContent=error.message;}
+  }
   function rows(){
     const parent=el('project-list'),q=el('project-search').value.trim().toLocaleLowerCase();
     const list=items.filter(p=>String(p.name || '').toLocaleLowerCase().includes(q));parent.replaceChildren();
-    el('library-state').textContent=list.length?'共 '+list.length+' 个工程':q?'没有找到同名工程。':section==='trash'?'回收站为空。':section==='archived'?'归档的工程会显示在这里。':'完成一次构建或保存草稿，即可在这里继续编辑。';
+    el('library-state').textContent=list.length?'共 '+list.length+' 个项目':q?'没有找到同名项目。':section==='trash'?'回收站为空。':section==='archived'?'归档的项目会显示在这里。':'点击「新建项目」开始，也可以打开已有的 .twproj 文件。';
     for(const p of list.slice(0,visibleCount)){
       const wrapper=document.createElement('div'),row=document.createElement('article'),mark=document.createElement('span'),info=document.createElement('div'),actions=document.createElement('div'),meta=document.createElement('small'),versions=document.createElement('div');
-      wrapper.className='project-entry';row.className='project-row';row.dataset.projectId=p.id;mark.className='project-mark';mark.append(icon(p.mode==='terrain'?'mountain':'box'));
+      wrapper.className='project-entry';row.className='project-row';row.dataset.projectId=p.id;mark.className='project-mark';mark.append(icon(({terrain:'mountain',area:'area',route:'route',roundtrip:'route'})[p.mode]||'box'));
       info.className='project-row-info';actions.className='project-row-controls';versions.className='revision-list';versions.hidden=true;
       const draft=p.status==='draft'||p.kind==='draft';
-      const name=section==='trash'?document.createElement('strong'):button(p.name || '未命名工程','',()=>openSafe(p.id));name.textContent=p.name || '未命名工程';
-      meta.textContent=[draft?'草稿':'',types[p.mode] || '本地工程',p.has_ac?'可驾驶':'',dateText(p.updated_at)].filter(Boolean).join(' · ');
+      const name=section==='trash'?document.createElement('strong'):button(p.name || '未命名项目','',()=>openSafe(p.id));name.textContent=p.name || '未命名项目';
+      meta.textContent=[draft?'草稿':'',types[p.mode] || '本地项目',p.has_ac?'可驾驶':'',dateText(p.updated_at)].filter(Boolean).join(' · ');
       info.append(name,meta);
       if(section==='trash'){
-        actions.append(button('恢复工程','outline-btn',()=>change(p,'restore',{},p.archived?'工程已恢复到「已归档」。':'工程已恢复到「我的工程」。').catch(e=>notify(e.message))),
+        actions.append(button('恢复项目','outline-btn',()=>change(p,'restore',{},p.archived?'项目已恢复到「已归档」。':'项目已恢复到「我的项目」。').catch(e=>notify(e.message))),
           button('永久删除','text-btn destructive',()=>remove(p,true)));
       }else{
-        actions.append(button(draft?'继续编辑':'打开工程','outline-btn',()=>openSafe(p.id)));
+        if(p.has_preview){
+          const quick=button('速览','peek-btn',()=>peek(p));
+          quick.prepend(icon('box'));
+          quick.title='三维速览 · 空格';
+          quick.setAttribute('aria-label','三维速览 '+p.name);
+          actions.append(quick);
+          name.setAttribute('aria-keyshortcuts','Space');
+          name.title='打开项目 · 空格速览';
+          name.onkeydown=e=>{if(e.code==='Space'){e.preventDefault();peek(p);}};
+        }
+        actions.append(button(draft?'继续编辑':'查看成品','outline-btn',()=>openSafe(p.id)));
+        if(!draft&&section==='active'&&['route','roundtrip','area','terrain'].includes(p.mode))
+          actions.append(button('编辑地图','outline-btn',()=>open(p.id,true).catch(e=>notify(e.message))));
         if(p.revision_count>1){const toggle=button('历史版本（'+p.revision_count+'）','text-btn',e=>history(p,versions,e.currentTarget));toggle.setAttribute('aria-expanded','false');actions.append(toggle);}
         actions.append(button('重命名','text-btn',()=>{
           renaming=p;el('rename-message').hidden=true;el('rename-input').value=p.name;el('rename-dialog').showModal();el('rename-input').select();
-        }),button(section==='archived'?'取消归档':'归档','text-btn',()=>change(p,'archive',{archived:section!=='archived'},section==='archived'?'已移回我的工程。':'工程已归档。').catch(e=>notify(e.message))),
+        }),button(section==='archived'?'取消归档':'归档','text-btn',()=>change(p,'archive',{archived:section!=='archived'},section==='archived'?'已移回我的项目。':'项目已归档。').catch(e=>notify(e.message))),
         button('删除','text-btn destructive',()=>remove(p,false)));
       }
       row.append(mark,info,actions);wrapper.append(row,versions);parent.append(wrapper);
     }
-    if(list.length>visibleCount)parent.append(button('显示更多工程','outline-btn library-more',()=>{visibleCount+=40;rows();}));
+    if(list.length>visibleCount)parent.append(button('显示更多项目','outline-btn library-more',()=>{visibleCount+=40;rows();}));
   }
   async function refresh(){
-    const seq=++revision;el('library-state').textContent='正在读取本机工程…';el('refresh-projects').disabled=true;
+    const seq=++revision;el('library-state').textContent='正在读取本机项目…';el('refresh-projects').disabled=true;
     try{const data=await request('/api/projects?state='+section);if(seq!==revision)return;items=data.projects || [];rows();}
     catch(e){if(seq===revision){items=[];el('project-list').replaceChildren();el('library-state').textContent=e.message;}}
     finally{if(seq===revision)el('refresh-projects').disabled=false;}
@@ -140,7 +176,7 @@ export function projectLibrary({request,post,open,reuse,current,changed,addVersi
   el('remove-close').onclick=()=>el('remove-dialog').close();
   el('remove-form').onsubmit=async e=>{
     e.preventDefault();const {p,permanent}=removing;el('remove-confirm').disabled=true;
-    try{await change(p,permanent?'purge':'trash',{},permanent?'已永久删除工程。':'工程已移入回收站。');el('remove-dialog').close();}
+    try{await change(p,permanent?'purge':'trash',{},permanent?'已永久删除项目。':'项目已移入回收站。');el('remove-dialog').close();}
     catch(error){el('remove-message').hidden=false;el('remove-message').textContent=error.message;}finally{el('remove-confirm').disabled=false;}
   };
   el('rename-close').onclick=()=>el('rename-dialog').close();

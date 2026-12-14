@@ -35,7 +35,7 @@ class PhotoSceneryTests(unittest.TestCase):
     def test_alpha_mip_coverage_and_distinct_crown_uvs(self):
         raw=surface_dds("leaf_cards")
         self.assertEqual(raw[84:88],b"DXT5")
-        side,mips=1024,11
+        side,mips=2048,12
         self.assertEqual(struct.unpack_from("<I",raw,28),(mips,))
         pos=128
         coverages=[]
@@ -64,6 +64,16 @@ class PhotoSceneryTests(unittest.TestCase):
         record=_material_record("leaf_cards")
         flags=4+len("TrackWorm_leaf_cards")+4+len(shader)
         self.assertEqual(record[flags:flags+2],bytes((0,1)))
+
+    def test_forest_palette_keeps_coverage_and_canopy_gradation(self):
+        from trackbench.surface_textures import _photo, _rgb_map
+        leaves = _rgb_map("leaf_cards","diffuse")
+        ref = _photo("foliage","RGBA")
+        np.testing.assert_array_equal(leaves[:,:,3],ref[:,:,3])
+        lit = leaves[:,:,3]>110
+        self.assertLess(leaves[lit,:3].mean(),ref[lit,:3].mean()*.85)
+        self.assertGreater(leaves[lit,:3].std(),12.)
+        self.assertLess(_rgb_map("terrain","diffuse").mean(),_photo("grass","RGB").mean())
 
     def test_legacy_hand_group_and_new_photo_tree_remain_individually_editable(self):
         crowns,stems=Parts("TW_PLANT_CROWNS","vegetation"),Parts("TW_PLANT_STEMS","bark")

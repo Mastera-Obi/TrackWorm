@@ -4,7 +4,7 @@ const shortTime=seconds=>Number.isFinite(seconds)?Math.floor(seconds/60)+'分 '+
 const put=(id,value)=>{const node=el(id);if(node.textContent!==value)node.textContent=value;};
 
 export function buildQueue({state,request,post,active,statusNames,showView,renderJob,construction,onReady,notify}){
-  const jobs=state.jobs,removedProjects=new Set(),names=new Map(),nodes=new Map();
+  const dismissedIds=new Set(),jobs=state.jobs,removedProjects=new Set(),names=new Map(),nodes=new Map();
   let timer,inFlight=false,again=false,serial=0,dismissed=null,geometry=null,preferred=null,order=0;
   try{
     preferred=sessionStorage.getItem('selected-build');
@@ -46,7 +46,7 @@ export function buildQueue({state,request,post,active,statusNames,showView,rende
     }
     for(const j of jobs.values()){
       j.superseded=j.status==='ready'&&latest.get(j.project_id||j.id)!==j.id;
-      const n=nodes.get(j.id)||insertNode(j),text=label(j),name=j.name||'构建任务';
+      const n=nodes.get(j.id)||insertNode(j),text=label(j),name=j.name||'生成任务';
       if(n.name.textContent!==name)n.name.textContent=name;
       const caption=repeated.get(j.name)>1?'#'+j.order+' · '+text:text;
       if(n.status.textContent!==caption)n.status.textContent=caption;
@@ -56,7 +56,9 @@ export function buildQueue({state,request,post,active,statusNames,showView,rende
       const pressed=String(state.job===j.id);
       if(n.button.getAttribute('aria-pressed')!==pressed)n.button.setAttribute('aria-pressed',pressed);
     }
-    put('job-count',String(jobs.size));el('job-select-row').hidden=!!state.project||jobs.size<2;
+    const count=[...jobs.values()].filter(active).length;
+    put('job-count',String(count));el('job-count').hidden=!count;
+    el('clear-finished').disabled=jobs.size===count;el('job-select-row').hidden=!!state.project||jobs.size<2;
     el('task-list').hidden=!!state.project||jobs.size<2;el('monitor-select').hidden=jobs.size<2;
     if(state.job){el('job-select').value=state.job;el('monitor-select').value=state.job;}
   }
@@ -67,13 +69,14 @@ export function buildQueue({state,request,post,active,statusNames,showView,rende
   }
   function cancelButton(id,j){
     const btn=el(id);btn.hidden=!active(j);btn.disabled=!canStop(j)||!!j.sendingCancel;
-    const text=j.sendingCancel||j.status==='cancelling'?'正在取消…':'取消构建';
+    const text=j.sendingCancel?'正在提交…':j.status==='cancelling'?'正在停止…':!canStop(j)?'保存中':'取消生成';
     if(btn.textContent!==text)btn.textContent=text;
   }
   function monitor(j){
-    const bar=el('build-monitor');bar.hidden=!j||dismissed===j.id||(state.view==='results'&&!state.project);
+    const bar=el('build-monitor');bar.hidden=!j||dismissed===j.id||state.view==='construction'||(state.view==='results'&&!state.project)||!active(j);
     if(bar.hidden)return;
-    bar.dataset.status=j.status;put('monitor-name',j.name||'构建任务');put('monitor-state',label(j));
+    el('monitor-select').value=j.id;
+    bar.dataset.status=j.status;put('monitor-name',j.name||'生成任务');put('monitor-state',label(j));
     const stage=j.connectionError||j.error||j.stage||label(j);put('monitor-stage',stage);el('monitor-stage').title=stage;
     progress('job-progress',j);put('monitor-percent',Number.isFinite(j.progress)?Math.round(j.progress)+'%':'等待进度');
     put('monitor-elapsed',shortTime(j.elapsed_s));cancelButton('cancel-job',j);
@@ -83,12 +86,18 @@ export function buildQueue({state,request,post,active,statusNames,showView,rende
     const live=active(j);put('selected-state',label(j));el('selected-meter').hidden=!live;
     put('selected-progress',live&&Number.isFinite(j.progress)?Math.round(j.progress)+'%':'');
     if(live)progress('selected-meter',j);
-    const note=j.superseded?'工程已更新，可在任务列表中选择最近完成的版本。':j.detailError||j.connectionError||
-      (j.status==='queued'?'轮到此任务时将自动开始。':j.status==='cancelling'?'正在停止该任务，可以继续查看其他任务。':
-       j.status==='running'?shortTime(j.elapsed_s):j.status==='ready'?'正在读取构建文件…':
-       j.elapsed_s>0?'运行用时 '+shortTime(j.elapsed_s):j.status==='error'?'本次构建没有可导出的成品。':'此任务在队列中已取消。');
-    put('selected-note',note||'');cancelButton('cancel-selected-job',j);
-    el('show-construction').hidden=!live;el('retry-detail').hidden=!j.detailError;
+    const note=j.connectionError||j.error||(
+      j.status==='queued'?'前面的任务结束后自动开始。':
+      j.status==='cancelling'?'正在停止。可以先返回编辑，其他任务会依次开始。':
+      j.status==='running'?(j.cancellable===false?'正在保存文件，完成前无法取消。':shortTime(j.elapsed_s)+' · 返回编辑后仍会继续生成。'):
+      j.status==='ready'?'已保存到「我的项目」，可查看最新成品。':'已停止。可以返回编辑，调整后重新生成。');
+    put('selected-note',note);
+    cancelButton('cancel-selected-job',j);
+    el('show-construction').hidden=!live;
+    el('open-finished').hidden=j.status!=='ready';
+    el('dismiss-task').hidden=!!live;
+    el('retry-detail').hidden=!j.connectionError;
+    el('retry-detail').textContent='重新连接';
   }
   function geometryFor(j){
     if(geometry&&(geometry.id!==j?.id||!j)){geometry.abort.abort();geometry=null;}
@@ -100,36 +109,17 @@ export function buildQueue({state,request,post,active,statusNames,showView,rende
       construction.update(j);
     }).catch(()=>{}).finally(()=>{if(geometry===pending)geometry=null;});
   }
-  async function detail(j){
-    if(j.loadingDetail||j.hasDetail||j.detailError||j.superseded)return;
-    j.loadingDetail=true;
-    try{
-      let data;
-      try{data=await request('/api/jobs/'+encodeURIComponent(j.id),{signal:AbortSignal.timeout(15000)});}
-      catch(error){
-        if(error.status!==404||!j.project_id)throw error;
-        const saved=await request('/api/projects/'+encodeURIComponent(j.project_id),{signal:AbortSignal.timeout(8000)});
-        if(saved.revision_token&&saved.revision_token!==j.id)throw Error('工程已更新，请打开工程中的最新结果。');
-        data={...saved,id:j.id,project_id:j.project_id,persisted:true};
-      }
-      if(jobs.get(j.id)!==j)return;
-      merge(j,data);
-      if(!j.request&&j.project_id){
-        try{const p=await request('/api/projects/'+encodeURIComponent(j.project_id),{signal:AbortSignal.timeout(8000)});
-          if(!p.revision_token||p.revision_token===j.id){j.request=p.request;j.revision_token=p.revision_token;}}
-        catch{/* Imported results can be viewed without a saved recipe. */}
-      }
-      j.hasDetail=true;
-    }catch(error){j.detailError=error.message;}
-    finally{j.loadingDetail=false;if(state.view==='results'&&!state.project&&chosen()===j)renderJob();}
-  }
   function paint(){
-    selectors();const j=chosen();monitor(j);
-    geometryFor(state.view==='construction'&&j?.status==='running'?j:null);
+    selectors();const j=chosen();
+    monitor(active(j)?j:[...jobs.values()].find(active));
+    geometryFor(state.view==='construction'&&j?.status==='running'&&!j.sendingCancel?j:null);
     if(state.view==='construction'){
-      if(active(j))construction.update(j);else showView('results');
+      if(active(j)){
+        cancelButton('stop-now',j);
+        try{construction.update(j);}catch{showView('results');notify('进度动画暂不可用，已切换到任务列表。');}
+      }else showView('results');
     }else if(state.view==='results'){
-      renderJob();if(!state.project&&j?.status==='ready')detail(j);
+      renderJob();
     }
   }
   function select(id){
@@ -149,12 +139,33 @@ export function buildQueue({state,request,post,active,statusNames,showView,rende
   }
   async function cancel(j){
     if(!j||!canStop(j)||j.sendingCancel)return;
-    j.sendingCancel=true;j.localMutation=++serial;paint();
+    j.sendingCancel=true;j.localMutation=++serial;
+    if(state.view==='construction')showView('results');
+    else paint();
     try{
-      const data=await post('/api/jobs/'+encodeURIComponent(j.id)+'/cancel',{},AbortSignal.timeout(12000));
+      const data=await post('/api/jobs/'+encodeURIComponent(j.id)+'/cancel',{},AbortSignal.timeout(3500));
       merge(j,{...data,status:data.status||'cancelling'});
     }catch(error){notify(error.message);}
     finally{j.localMutation=++serial;j.sendingCancel=false;paint();refresh();}
+  }
+  function forget(id){
+    jobs.delete(id);
+    const n=nodes.get(id);
+    n?.button.remove();n?.option.remove();n?.monitor.remove();nodes.delete(id);
+  }
+  async function removeRecords(records){
+    const targets=records.filter(j=>j&&!active(j)&&jobs.has(j.id));
+    if(!targets.length)return;
+    let failed=0;
+    for(const j of targets){
+      try{await post('/api/jobs/'+encodeURIComponent(j.id)+'/dismiss',{},AbortSignal.timeout(4000));}
+      catch(e){if(e.status!==404){failed++;continue;}}
+      dismissedIds.add(j.id);
+      forget(j.id);
+    }
+    if(!jobs.has(state.job))choose([...jobs.keys()].at(-1)||null);
+    paint();refresh();
+    notify(failed?'有记录未能移除，请重试。':'已移除任务记录，项目和文件已保留。');
   }
   function projectChanged(p){
     if(p.removed){
@@ -178,12 +189,15 @@ export function buildQueue({state,request,post,active,statusNames,showView,rende
     if(inFlight){again=true;return;}
     inFlight=true;const started=serial;let failed=false;
     try{
-      const data=await request('/api/jobs',{signal:AbortSignal.timeout(10000)});
+      const data=await request('/api/jobs',{signal:AbortSignal.timeout(3500)});
       for(const record of data.jobs){
-        if(removedProjects.has(record.project_id||record.id))continue;
+        if(dismissedIds.has(record.id)||removedProjects.has(record.project_id||record.id))continue;
         const j=entry(record);
         if((j.localMutation||0)<=started)merge(j,record);
       }
+      const ids=new Set(data.jobs.map(j=>j.id));
+      for(const [id,j] of jobs)if(!ids.has(id)&&(j.localMutation||0)<=started)forget(id);
+      if(state.job&&!jobs.has(state.job))choose(null);
       if(!state.job&&jobs.size)choose(jobs.has(preferred)?preferred:[...jobs.keys()].at(-1));
     }catch(error){failed=true;for(const j of jobs.values())if(active(j))j.connectionError=error.message;}
     finally{
@@ -198,11 +212,14 @@ export function buildQueue({state,request,post,active,statusNames,showView,rende
     catch{refresh();}
   }
   el('job-select').onchange=e=>select(e.target.value);
-  el('monitor-select').onchange=e=>{choose(e.target.value);if(state.view==='construction')select(e.target.value);else paint();};
-  el('monitor-details').onclick=()=>select(state.job);
+  el('monitor-select').onchange=e=>{choose(e.target.value);if(!active(chosen())||state.view==='construction')select(e.target.value);else paint();};
+  el('monitor-details').onclick=()=>select(el('monitor-select').value);
   el('show-construction').onclick=()=>{if(active(chosen()))showView('construction');};
-  el('cancel-job').onclick=el('cancel-selected-job').onclick=()=>cancel(chosen());
-  el('retry-detail').onclick=()=>{const j=chosen();if(j){delete j.detailError;paint();}};
+  el('dismiss-task').onclick=()=>removeRecords([chosen()]);
+  el('clear-finished').onclick=()=>removeRecords([...jobs.values()]);
+  el('cancel-job').onclick=()=>cancel(jobs.get(el('monitor-select').value));
+  el('stop-now').onclick=el('cancel-selected-job').onclick=()=>cancel(chosen());
+  el('retry-detail').onclick=refresh;
   el('dismiss-monitor').onclick=()=>{dismissed=state.job;paint();};
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});
   return {add,paint,paintSelected,refresh,openInitial,projectChanged};

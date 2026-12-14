@@ -1,9 +1,9 @@
 const MAX_BYTES = 128 * 1024 * 1024;
 const HEADER_BYTES = 48;
 const BATCH_BYTES = 12;
-const MATERIAL_COUNT = 26;
+const MATERIAL_COUNT = 33;
 const MAGIC = [84, 87, 66, 86, 73, 69, 87];
-const PHOTO_MATERIALS = {0:'grass',1:'asphalt',5:'bark',6:'concrete',7:'gravel',10:'asphalt-coarse',11:'asphalt-patched',13:'foliage'};
+const PHOTO_MATERIALS = {0:'grass',1:'asphalt',5:'bark',6:'concrete',7:'gravel',10:'asphalt-coarse',11:'asphalt-patched',8:'earth',9:'rock',13:'foliage',26:'rock'};
 const photoCache = new Map();
 function photograph(name) {
     if (!photoCache.has(name)) photoCache.set(name,new Promise((resolve,reject)=>{
@@ -159,7 +159,9 @@ function cameraFrame(scene, camera, width, height) {
     const framingRadius = camera.framingRadius ?? scene.radius;
     const distance = (framingRadius * 1.11) / (Math.sin(halfAngle) * camera.zoom);
     const eye = camera.target.map((value, i) => value + basis.back[i] * distance);
-    const near = Math.max(framingRadius * 0.0005, distance - scene.radius * 2);
+    // Preserve depth precision for road paint and water a few cm above ground.
+    // Let the near plane follow zoom so close inspections still work.
+    const near = Math.max(0.002, distance * 0.022, distance - scene.radius * 2);
     const far = distance + scene.radius * 6;
     return {...basis, eye, near, far, distance, width, height, aspect};
 }
@@ -263,7 +265,7 @@ function webglPainter(gl, scene, invalidate) {
         }
         const name=PHOTO_MATERIALS[batch.material];
         if(name)load(name);
-        if([0,1,6,7,10,11].includes(batch.material))load(name+'-normal');
+        if([0,1,6,7,8,9,10,11,26].includes(batch.material))load(name+'-normal');
     }
     return {
         kind: "webgl2",

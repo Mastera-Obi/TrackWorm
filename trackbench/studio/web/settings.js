@@ -1,4 +1,5 @@
 import {elevationControls} from './elevation.js';
+import {plantingPreview} from './editor.js';
 const presets = [
   {name:'快速', road:6, terrain:48, hint:'适合先看路线和大致地形。'},
   {name:'均衡', road:3, terrain:24, hint:'适合首次生成和一般驾驶。'},
@@ -12,7 +13,9 @@ export function forestControls(parent, prefix) {
   parent.innerHTML='<label class="range-title" for="'+prefix+'-density">植被密度 <output></output></label><input type="range" id="'+prefix+'-density" min="0" max="100" step="1" value="65"><label class="studio-field">分布方式<select id="'+prefix+'-distribution"></select></label>';
   const density=parent.querySelector('input'),label=parent.querySelector('output'),distribution=parent.querySelector('select');
   for(const [value,name] of layouts) distribution.add(new Option(name,value));
-  function display(){label.textContent=density.value+'%';}
+  const preview=prefix==='map'?()=>{}:plantingPreview(parent,density,distribution);
+  function display(){const n=Number(density.value);label.textContent=n===0?'不种植':n<30?'零星':n<55?'疏朗':n<80?'适中':n<95?'茂密':'密林';density.setAttribute('aria-valuetext',label.textContent+' '+n+'%');preview();}
+  distribution.addEventListener('change',display);
   density.oninput=display;display();
   return {
     read:()=>({density:Number(density.value),distribution:distribution.value}),
@@ -26,6 +29,10 @@ export function mapSettings() {
   const forest=forestControls(el('map-forest'),'map');
   let presetsRoad=[],restoredRoad=null;
   function paintMaterial(){
+    const ground=el('bank-swatch');
+    ground.hidden=!el('include-terrain').checked;
+    const url='/api/materials/'+el('ground-material').value+'/preview.png';
+    if(ground.getAttribute('src')!==url)ground.src=url;
     const selected=presetsRoad.find(m=>m.id===el('road-material').value);
     const preview=selected?.preview_url?new URL(selected.preview_url,location.href):null;
     const shown=preview?.origin===location.origin&&!el('road-material').closest('label').hidden;
@@ -41,6 +48,7 @@ export function mapSettings() {
     if([...field.options].some(o=>o.value===value))field.value=value;
     paintMaterial();
   }
+  el('ground-material').addEventListener('change',paintMaterial);
   el('road-material').addEventListener('change',()=>{restoredRoad=el('road-material').value;paintMaterial();});
   function paintQuality(){
     const index=presets.findIndex(p=>p.road===road.valueAsNumber&&p.terrain===terrain.valueAsNumber);

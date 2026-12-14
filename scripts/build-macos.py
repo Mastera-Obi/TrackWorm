@@ -29,6 +29,7 @@ def copy_licenses(destination):
     shutil.copyfile(Path(sysconfig.get_path("stdlib")) / "LICENSE.txt", destination / "CPython.txt")
     for name in ("Leaflet-BSD.txt", "OpenStreetMap-ODbL.txt", "TCL.txt", "TK.txt"):
         shutil.copyfile(shared / name, destination / name)
+    shutil.copyfile(ROOT / "trackbench/studio/web/vendor/three/LICENSE", destination / "three.js-MIT.txt")
     for package in ("numpy", "Pillow", "PyInstaller", "Shapely", "truststore"):
         metadata = distribution(package)
         for license_name in metadata.metadata.get_all("License-File", []):

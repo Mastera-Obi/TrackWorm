@@ -24,7 +24,7 @@ from ..backend.map_backdrop import MapSnapshotStore
 from ..backend.pipeline import MODES, area_bounds, coordinates
 from ..backend.progress import BuildCancelled, Progress, checkpoint, section, update
 from ..backend.osm import RouteLegError
-from ..backend.products import FORMATS, export_products, load_project
+from ..backend.products import FORMATS, SUPPORTED_FORMATS, export_products, load_project
 from ..backend.scene import SceneSettings
 from ..backend.selection import SelectionArea
 from ..geometry import Settings, build_track
@@ -54,7 +54,7 @@ _ASSET_TYPES = {
 }
 _DOWNLOAD_TYPES = {"poster":"image/png", "minimap":"image/png", "ac": "application/zip", "project": "application/zip", "obj_bundle":"application/zip",
                    "metadata": "application/json", "attribution": "text/plain; charset=utf-8"}
-_JOB_PATH = re.compile(r"/api/jobs/([a-f0-9]{32})(?:/(geometry|preview|open-folder|cancel|files/[a-z_]+))?")
+_JOB_PATH = re.compile(r"/api/jobs/([a-f0-9]{32})(?:/(geometry|preview|open-folder|cancel|dismiss|files/[a-z_]+))?")
 
 
 def _fields(value, allowed, required=()):
@@ -77,15 +77,15 @@ def _point_array(value):
 
 def _scene_settings(value, mode):
     aliases = {"road_width": "road_width", "road_spacing": "road_step", "terrain_spacing": "terrain_step",
-               **{k:k for k in ("vegetation","guardrails","vegetation_density","vegetation_distribution",
-                                "road_profile","road_material","ground_material","max_grade","smoothing","side_blend",
-                                "drive_width_min","road_environment","road_markings","width_compensation","scenery_assets","asset_track",
-                                "terrain_coverage","corridor_threshold_km","corridor_radius_m","survey",
+               **{k:k for k in ("vegetation","guardrails","bridge_assets","vegetation_density","vegetation_distribution",
+                                "road_profile","road_material","ground_material","max_grade","terrain_grade","smoothing","side_blend",
+                                "drive_width_min","road_environment","road_markings","width_compensation","mountain_bias","scenery_assets","asset_track",
+                                "terrain_coverage","corridor_threshold_km","corridor_radius_m","survey","fit_survey","roadside_kit","width_overrides","tree_filter","tree_skip","district","zones","district_density","district_seed","water","corner_fit",
                                 "road_crown_pct","road_offset","drain_depth","drain_width","side_transition",
                                 "transverse_markings","session_type","layout_points")}}
     settings = {}
     for key, number in _fields(value, aliases).items():
-        if key in ("survey","layout_points","transverse_markings"):
+        if key in ("survey","layout_points","transverse_markings","fit_survey","roadside_kit","width_overrides","tree_filter","tree_skip","district","zones","district_density","district_seed","water","corner_fit"):
             settings[key] = number
             continue
         if key in ("road_profile","road_material","ground_material","vegetation_distribution","terrain_coverage",
@@ -94,11 +94,14 @@ def _scene_settings(value, mode):
                 raise ValueError("请从选项中选择道路、材质和植被设置。")
             settings[key]=number
             continue
+        if key == "bridge_assets":
+            settings[key] = _bool(number, "桥梁构件")
+            continue
         if key in ("vegetation", "guardrails"):
             checked = _bool(number, "植被选项" if key == "vegetation" else "护栏选项")
             settings[key] = checked and (mode != "terrain" or key != "guardrails")
             continue
-        if number is None and key in ("road_width", "width_compensation", "drive_width_min"):
+        if number is None and key in ("road_width", "width_compensation","mountain_bias", "drive_width_min"):
             continue
         try:
             valid = type(number) in (int, float) and isfinite(number)
@@ -159,7 +162,7 @@ def _preview_id(request):
 
 
 def _job_result(model, scene, exports, directory, progress):
-    files = {name: Path(exports[name]["path"]) for name in FORMATS if name in exports}
+    files = {name: Path(exports[name]["path"]) for name in SUPPORTED_FORMATS if name in exports}
     for name in ("minimap", "poster"):
         if name in exports:
             files[name] = Path(exports[name]["path"])
@@ -434,9 +437,9 @@ class _Studio:
                     raise ValueError("地图留边须在 10–20,000 米之间。")
                 padding[k]=val
         formats = request.get("formats", list(FORMATS))
-        if (not isinstance(formats, list) or len(formats) > len(FORMATS)
-                or any(not isinstance(fmt, str) or fmt not in FORMATS for fmt in formats)):
-            raise ValueError("导出格式须为 project、ac、obj、fbx 的列表。")
+        if (not isinstance(formats, list) or len(formats) > len(SUPPORTED_FORMATS)
+                or any(not isinstance(fmt, str) or fmt not in SUPPORTED_FORMATS for fmt in formats)):
+            raise ValueError("导出格式须为 project、ac、obj、fbx、dae 的列表。")
         formats = tuple(dict.fromkeys(("project", *formats)))
         area, points, method, via = _selection(request, mode)
         bounds = area.bounds if area else None
@@ -669,6 +672,11 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path.startswith(("/api/projects", "/api/ac")) and project_api.write(self,path):
             return
+        if path == "/api/roadlog":
+            from .roadlog import read_log
+            size = self._length(64 * _MIB)
+            self._json(200,read_log(self.rfile.read(size)))
+            return
         if path == "/api/map-snapshots":
             record = self._json_body(2 * _MIB)
             self._json(201, {"id": self.server.studio.map_snapshots.save(record)})
@@ -684,12 +692,16 @@ class _Handler(BaseHTTPRequestHandler):
         elif path == "/api/route/cancel":
             self._json(200, studio.cancel_preview(self._json_body()))
         elif path == "/api/jobs":
-            self._json(202, studio.build(self._json_body()))
+            self._json(202, studio.build(self._json_body(1024*1024)))
         elif path == "/api/import":
             result = self._upload(query)
             self._json(202 if "id" in result else 200, result)
         elif match := _JOB_PATH.fullmatch(path):
             identifier, action = match.groups()
+            if action == "dismiss":
+                _fields(self._json_body(), ())
+                self._json(200, studio.jobs.dismiss(identifier))
+                return
             if action == "cancel":
                 _fields(self._json_body(), ())
                 self._json(200, studio.jobs.cancel(identifier))
